@@ -20,6 +20,12 @@ pub fn checked_dir(base: Option<&str>, path: &str) -> Result<PathBuf, String> {
     } else {
         path
     };
+    // "C:foo" is drive-relative: Windows reads it against C:'s own current folder, and joining it
+    // onto a base replaces the base. It's nearly always a typo for C:\foo, so say so instead.
+    let b = path.as_bytes();
+    if b.len() > 2 && b[1] == b':' && b[0].is_ascii_alphabetic() && b[2] != b'\\' && b[2] != b'/' {
+        return Err(format!("{path} is relative to a drive's current folder. Use {}:\\{} instead.", &path[..1], &path[2..]));
+    }
     let candidate = if path == "~" {
         home()?
     } else if let Some(rest) = path.strip_prefix("~\\").or_else(|| path.strip_prefix("~/")) {
@@ -62,7 +68,9 @@ pub fn list_dirs(path: String) -> Result<Vec<String>, String> {
     let entries = std::fs::read_dir(&dir).map_err(|e| format!("Can't read {}: {e}", dir.display()))?;
     let mut names: Vec<String> = entries
         .filter_map(|e| e.ok())
-        .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false) && !is_hidden(e))
+        // path().is_dir() follows symlinks and junctions (file_type() doesn't), so linked folders show.
+        // Hidden/system still comes from the entry itself, like Explorer.
+        .filter(|e| e.path().is_dir() && !is_hidden(e))
         .filter_map(|e| e.file_name().into_string().ok())
         .collect();
     names.sort_by_key(|n| n.to_lowercase());
@@ -99,5 +107,51 @@ mod tests {
         let listed = list_dirs(r"C:\".into()).unwrap();
         assert!(listed.iter().any(|n| n.eq_ignore_ascii_case("Windows")));
         assert!(!listed.iter().any(|n| n.eq_ignore_ascii_case("System Volume Information")));
+    }
+
+    #[test]
+    fn rejects_drive_relative_paths() {
+        let home = home().unwrap().display().to_string();
+        let err = checked_dir(Some(&home), "C:Windows").unwrap_err();
+        assert!(err.contains(r"C:\Windows"), "{err}");
+        assert!(checked_dir(Some(&home), r"C:\Windows").is_ok());
+        assert!(checked_dir(Some(&home), "C:/Windows").is_ok());
+    }
+
+    /// A scratch folder under %TEMP% with one of each kind of subfolder.
+    #[cfg(windows)]
+    fn scratch() -> PathBuf {
+        use std::process::Command;
+        let root = std::env::temp_dir().join(format!("keerow-dirs-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for d in ["plain", "Zeta", ".dotted", "hidden", "system", "target-for-link"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        std::fs::write(root.join("a-file.txt"), "x").unwrap();
+        let attrib = |flag: &str, name: &str| {
+            assert!(Command::new("attrib").arg(flag).arg(root.join(name)).status().unwrap().success());
+        };
+        attrib("+h", "hidden");
+        attrib("+s", "system");
+        // A junction needs no admin rights, unlike a symlink.
+        let ok = Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(root.join("linked"))
+            .arg(root.join("target-for-link"))
+            .output()
+            .unwrap()
+            .status
+            .success();
+        assert!(ok, "mklink /J failed");
+        root
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn lists_visible_folders_and_links_only() {
+        let root = scratch();
+        let listed = list_dirs(root.display().to_string());
+        let _ = std::fs::remove_dir_all(&root); // removes the junction itself, not its target's contents twice
+        assert_eq!(listed.unwrap(), vec!["linked", "plain", "target-for-link", "Zeta"]);
     }
 }
