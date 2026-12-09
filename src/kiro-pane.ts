@@ -117,7 +117,7 @@ export class KiroPane {
   private openPermissions = new Set<() => void>();
   private openChoices = new Set<() => void>();
   /** Blocks opened by a HUD click, so a second click on the same item can remove them. */
-  private hudPanel: { command: string; nodes: Node[]; observer: MutationObserver } | null = null;
+  private hudPanel: { command: string; nodes: Node[] } | null = null;
   /** Full agent text per completed turn, newest last (for /copy). */
   private responses: string[] = [];
   private turnText = "";
@@ -379,26 +379,36 @@ export class KiroPane {
       this.closeHudPanel();
       if (open.command === command) return;
     }
+    // Only blocks the command itself writes belong to the panel. Watching the whole log would also
+    // catch Kiro's reply streaming in meanwhile, and the second click would delete it.
     const nodes: Node[] = [];
-    const observer = new MutationObserver((records) => records.forEach((r) => r.addedNodes.forEach((n) => nodes.push(n))));
-    observer.observe(this.log, { childList: true });
-    this.hudPanel = { command, nodes, observer };
-    this.runSlash(command).finally(() => observer.disconnect());
+    this.hudPanel = { command, nodes };
+    this.runSlash(command, (n) => nodes.push(n));
   }
 
   private closeHudPanel() {
     const panel = this.hudPanel;
     if (!panel) return;
     this.hudPanel = null;
-    panel.observer.disconnect();
     this.cancelCards(this.openChoices); // an open picker counts as part of the panel
     for (const n of panel.nodes) n.parentNode?.removeChild(n);
   }
 
   /** Stop tracking the open panel without removing it. */
   private releaseHudPanel() {
-    this.hudPanel?.observer.disconnect();
     this.hudPanel = null;
+  }
+
+  /**
+   * Run `f`, which appends to the log synchronously, and hand each block it added to `sink`.
+   * Synchronous code can't interleave with Kiro's updates, so these are only `f`'s own blocks.
+   */
+  private capture<R>(sink: ((n: Node) => void) | undefined, f: () => R): R {
+    if (!sink) return f();
+    const last = this.log.lastChild;
+    const result = f();
+    for (let n = last ? last.nextSibling : this.log.firstChild; n; n = n.nextSibling) sink(n);
+    return result;
   }
 
   // ── Slash commands ────────────────────
@@ -420,17 +430,18 @@ export class KiroPane {
     return [...builtin, ...kiro];
   }
 
-  private async runSlash(text: string) {
+  /** `sink`, when given, receives every log block the command writes (see toggleHudPanel). */
+  private async runSlash(text: string, sink?: (n: Node) => void) {
     const [, name = "", args = ""] = text.trim().match(/^\/(\S*)\s*([\s\S]*)$/) ?? [];
     const advertised = this.agentCommands.some((c) => c.name === name);
     const builtin = findBuiltin(name);
     if (builtin?.run) {
-      this.log.append(el("div", "msg user cmd", text.trim()));
+      this.capture(sink, () => this.log.append(el("div", "msg user cmd", text.trim())));
       this.scrollToEnd(true);
       try {
-        await builtin.run(this.commandContext(), args);
+        await builtin.run(this.commandContext(sink), args);
       } catch (e) {
-        this.notice(e instanceof AcpError ? e.rpc.message : String(e), "error");
+        this.capture(sink, () => this.notice(e instanceof AcpError ? e.rpc.message : String(e), "error"));
       }
       return;
     }
@@ -440,15 +451,15 @@ export class KiroPane {
     this.notice(`Unknown command /${name}. Type / to see the commands.`, "error");
   }
 
-  private commandContext(): CommandContext {
+  private commandContext(sink?: (n: Node) => void): CommandContext {
     return {
       state: this.state,
       sessionId: this.sessionId,
       cwd: this.cwd,
-      info: (t) => this.notice(t),
-      error: (t) => this.notice(t, "error"),
-      table: (title, rows) => this.table(title, rows),
-      choose: (title, choices) => this.choose(title, choices),
+      info: (t) => this.capture(sink, () => this.notice(t)),
+      error: (t) => this.capture(sink, () => this.notice(t, "error")),
+      table: (title, rows) => this.capture(sink, () => this.table(title, rows)),
+      choose: (title, choices) => this.capture(sink, () => this.choose(title, choices)),
       setConfig: (id, value) => this.setConfig(id, value),
       request: (method, params) => this.client.request(method, params),
       prompt: (t) => this.prompt(t),
