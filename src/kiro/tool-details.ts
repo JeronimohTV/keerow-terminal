@@ -1,4 +1,4 @@
-import { lineDiff, trimContext } from "./diff";
+import { lineDiff, splitLines, trimContext } from "./diff";
 
 /**
  * What Kiro has told us about one tool call. Kiro's permission request only carries the id and
@@ -52,7 +52,7 @@ const str = (v: unknown) => (typeof v === "string" ? v : undefined);
 
 function diffBlock(oldText: string, newText: string): HTMLElement {
   const pre = el("pre", "td-diff");
-  const lines = oldText ? trimContext(lineDiff(oldText, newText)) : newText.replace(/\r\n?/g, "\n").split("\n").map((text) => ({ op: "+" as const, text }));
+  const lines = oldText ? trimContext(lineDiff(oldText, newText)) : splitLines(newText).map((text) => ({ op: "+" as const, text }));
   const shown = lines.slice(0, MAX_PREVIEW_LINES * 3);
   for (const l of shown) {
     const row = el("span", `td-line ${l.op === "+" ? "add" : l.op === "-" ? "del" : l.op === "…" ? "skip" : "ctx"}`);
@@ -132,8 +132,10 @@ export function fileChange(info: ToolInfo): FileChange | null {
   if (diff && typeof diff.newText === "string") [before, after] = [diff.oldText ?? "", diff.newText];
   else if (newStr !== undefined) [before, after] = [oldStr ?? "", newStr];
   else if (written !== undefined) [before, after] = ["", written];
+  // A tool that merely takes a path and some text (a search, a command) isn't a file change.
+  if (!diff && info.kind && info.kind !== "edit") return null;
   if (after === undefined) return info.kind === "edit" ? { path, change: "edited", added: 0, removed: 0 } : null;
-  const lines = before ? lineDiff(before, after) : after.split(/\r\n?|\n/).map(() => ({ op: "+" as const }));
+  const lines = lineDiff(before ?? "", after);
   const created = !before && (diff ? diff.oldText == null : written !== undefined);
   return {
     path,

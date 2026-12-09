@@ -71,7 +71,7 @@ export class KiroState {
 
   /** Record a finished tool call's file change. A file created then edited stays "created". */
   addFileChange(c: { path: string; change: string; added: number; removed: number }, toolCallId: string) {
-    const key = c.path.toLowerCase();
+    const key = c.path.replace(/\\/g, "/").toLowerCase(); // C:/x and C:\x are the same file
     const prev = this.changedFiles.get(key);
     this.changedFiles.delete(key); // re-insert so the most recent change sorts last
     this.changedFiles.set(key, {
