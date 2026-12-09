@@ -544,6 +544,11 @@ a.md-link:hover { text-decoration-color: currentColor; }
 .dot.off { background: var(--c-text-muted); }
 :root[data-status-bar="hidden"] .statusbar { display: none; }
 :root[data-status-bar="hidden"] body { grid-template-rows: 26px 1fr; }
+/* Status bar under the title bar instead of at the bottom. */
+:root[data-status-bar="top"] body { grid-template-rows: 26px 26px 1fr; }
+:root[data-status-bar="top"] .titlebar { grid-row: 1; }
+:root[data-status-bar="top"] .statusbar { grid-row: 2; border-top: 0; border-bottom: 1px solid var(--c-border); }
+:root[data-status-bar="top"] .stage { grid-row: 3; }
 
 /* A finished block of a streamed reply. Its children lay out as if the wrapper weren't there. */
 .md-block { display: contents; }
