@@ -61,7 +61,11 @@ Workspace.create($("#workspace"), $("#tabs"), theme, {
   })
   .catch((e) => {
     statusDot.classList.add("off");
-    statusText.textContent = "Shell failed to start";
+    // This only runs when the workspace itself couldn't be set up (resetting old sessions or
+    // listing shells failed); a single pane failing reports in that pane. Say what went wrong.
+    const why = e instanceof Error ? e.message : String(e);
+    statusText.textContent = `keerow-terminal couldn't start: ${why}`;
+    statusText.title = why;
     console.error(e);
   });
 

@@ -205,11 +205,19 @@ export class ShellPane implements Pane {
     if (this.id !== null) invoke("pty_write", { id: this.id, data }).catch(() => {});
   }
 
+  /**
+   * Copy the selection. True when there was one, even if the clipboard refused it (then the
+   * selection stays, so the user can try again), so a right-click never pastes over a failed copy.
+   */
   private async copySelection() {
     const text = this.term.getSelection();
     if (!text) return false;
-    await invoke("clipboard_write", { text });
-    this.term.clearSelection();
+    try {
+      await invoke("clipboard_write", { text });
+      this.term.clearSelection();
+    } catch (e) {
+      console.error("Copy failed:", e);
+    }
     return true;
   }
 
