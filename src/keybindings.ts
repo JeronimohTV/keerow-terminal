@@ -47,22 +47,51 @@ export function isAltGrText(e: KeyboardEvent): boolean {
   return own === undefined || e.key.toLowerCase() !== own.toLowerCase();
 }
 
-/** Human-readable label for a binding, e.g. "Ctrl+Shift+1". */
+/** What a KeyboardEvent.code prints as in a label, where that differs from the code itself. */
+const KEY_NAMES: Record<string, string> = { ctrl: "Ctrl", alt: "Alt", shift: "Shift", Equal: "=", Minus: "-", ArrowLeft: "Left", ArrowRight: "Right", ArrowUp: "Up", ArrowDown: "Down" };
+
+/** Human-readable label for a binding, e.g. "Ctrl+Shift+1" or "Alt+Shift+=". */
 export function label(binding: string): string {
   return binding
     .split("+")
-    .map((p) => p.replace(/^Key|^Digit/, "").replace(/^ctrl$/, "Ctrl").replace(/^alt$/, "Alt").replace(/^shift$/, "Shift"))
+    .map((p) => KEY_NAMES[p] ?? p.replace(/^Key|^Digit/, ""))
     .join("+");
 }
 
-/** Shortcuts shown under the welcome text, in display order. */
-export const SHORTCUT_HINTS: { keys: string; action: string }[] = [
-  { keys: "Ctrl+Shift+T", action: "New tab" },
-  { keys: "Ctrl+Shift+1…9", action: "New tab with shell n" },
-  { keys: "Ctrl+Shift+W", action: "Close pane" },
-  { keys: "Ctrl+Tab", action: "Next tab" },
-  { keys: "Ctrl+Alt+1…9", action: "Go to tab n" },
-  { keys: "Alt+Shift+=", action: "Split right" },
-  { keys: "Alt+Shift+-", action: "Split down" },
-  { keys: "Alt+Arrows", action: "Move between panes" },
+/** The binding for an action, e.g. "ctrl+shift+KeyT" for "newTab". */
+const bindingFor = (action: Action) => Object.entries(DEFAULT_BINDINGS).find(([, a]) => a === action)?.[0];
+
+/** One hint: a single action, the 1–9 range of a numbered action, or the four focus arrows. */
+type Hint = { action: Action; text: string } | { numbered: "tab" | "profile"; text: string } | { arrows: true; text: string };
+
+const HINTS: Hint[] = [
+  { action: "newTab", text: "New tab" },
+  { numbered: "profile", text: "New tab with shell n" },
+  { action: "closePane", text: "Close pane" },
+  { action: "nextTab", text: "Next tab" },
+  { action: "prevTab", text: "Previous tab" },
+  { numbered: "tab", text: "Go to tab n" },
+  { action: "splitRight", text: "Split right" },
+  { action: "splitDown", text: "Split down" },
+  { arrows: true, text: "Move between panes" },
 ];
+
+/**
+ * Shortcuts shown under the welcome text, in display order. The keys are read from
+ * DEFAULT_BINDINGS, so a changed binding changes its hint, and a hint whose action has no
+ * binding is left out.
+ */
+export const SHORTCUT_HINTS: { keys: string; action: string }[] = HINTS.flatMap((h) => {
+  let keys: string | undefined;
+  if ("action" in h) {
+    const b = bindingFor(h.action);
+    keys = b && label(b);
+  } else if ("numbered" in h) {
+    const b = bindingFor(`${h.numbered}1`);
+    keys = b && `${label(b).replace(/1$/, "")}1…9`;
+  } else {
+    const b = bindingFor("focusLeft");
+    keys = b && `${label(b).replace(/Left$/, "")}Arrows`;
+  }
+  return keys ? [{ keys, action: h.text }] : [];
+});
