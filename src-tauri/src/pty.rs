@@ -31,11 +31,14 @@ pub struct Ptys {
 impl Ptys {
     /// Kill every running shell. Called when the app exits.
     pub fn kill_all(&self) {
-        if let Ok(mut sessions) = self.sessions.lock() {
-            for (_, s) in sessions.drain() {
-                if let Ok(mut k) = s.killer.lock() {
-                    let _ = k.kill();
-                }
+        // Take them out first, so the map isn't locked while each kill runs.
+        let sessions: Vec<_> = match self.sessions.lock() {
+            Ok(mut sessions) => sessions.drain().map(|(_, s)| s).collect(),
+            Err(_) => return,
+        };
+        for s in sessions {
+            if let Ok(mut k) = s.killer.lock() {
+                let _ = k.kill();
             }
         }
     }
@@ -176,9 +179,7 @@ pub fn pty_spawn(
         .into_iter()
         .find(|p| p.id == profile)
         .ok_or("unknown profile")?;
-    let pair = native_pty_system()
-        .openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
-        .map_err(err)?;
+    let pair = native_pty_system().openpty(pty_size(cols, rows)).map_err(err)?;
 
     let mut cmd = CommandBuilder::new(&profile.program);
     let mut token = String::new();
@@ -201,25 +202,37 @@ pub fn pty_spawn(
     let mut child = pair.slave.spawn_command(cmd).map_err(err)?;
     drop(pair.slave);
 
-    let mut reader = pair.master.try_clone_reader().map_err(err)?;
-    let writer = pair.master.take_writer().map_err(err)?;
+    // From here on the shell is running: any failure must stop it, or it's left with no window.
+    let pipes = pair.master.try_clone_reader().and_then(|r| Ok((r, pair.master.take_writer()?)));
+    let (mut reader, writer) = match pipes {
+        Ok(p) => p,
+        Err(e) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(err(e));
+        }
+    };
     let killer = child.clone_killer();
     let id = state.next_id.fetch_add(1, Ordering::Relaxed);
-
-    state
-        .sessions
-        .lock()
-        .map_err(err)?
-        .insert(
-            id,
-            Arc::new(Session {
-                master: Mutex::new(pair.master),
-                writer: Mutex::new(writer),
-                killer: Mutex::new(killer),
-            }),
-        );
+    let session = Arc::new(Session {
+        master: Mutex::new(pair.master),
+        writer: Mutex::new(writer),
+        killer: Mutex::new(killer),
+    });
+    match state.sessions.lock() {
+        Ok(mut sessions) => {
+            sessions.insert(id, session);
+        }
+        Err(e) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(err(e));
+        }
+    }
 
     // Output: raw bytes straight to the frontend. xterm.js decodes UTF-8 across chunk boundaries.
+    // `drained` fires when the output pipe has ended, so the exit can wait for the last bytes.
+    let (drained_tx, drained) = std::sync::mpsc::channel::<()>();
     std::thread::spawn(move || {
         let mut buf = [0u8; 16 * 1024];
         loop {
@@ -232,14 +245,18 @@ pub fn pty_spawn(
                 }
             }
         }
+        let _ = drained_tx.send(());
     });
 
-    // Exit: dropping the session closes the PTY, which also ends the reader thread.
+    // Exit. Closing the PTY (dropping the session, outside the map lock) makes the console flush
+    // and end the output pipe; the reader then delivers the shell's last output before the exit is
+    // reported, so it isn't lost or printed after "[process exited]". The wait is capped in case
+    // something else still holds the console open.
     std::thread::spawn(move || {
         let code = child.wait().map(|s| s.exit_code()).unwrap_or(1);
-        if let Ok(mut sessions) = app.state::<Ptys>().sessions.lock() {
-            sessions.remove(&id);
-        }
+        let removed = app.state::<Ptys>().sessions.lock().ok().and_then(|mut s| s.remove(&id));
+        drop(removed);
+        let _ = drained.recv_timeout(std::time::Duration::from_secs(2));
         let _ = on_exit.send(code);
     });
 
@@ -264,7 +281,13 @@ pub fn pty_write(state: State<'_, Ptys>, id: u32, data: String) -> Result<(), St
 pub fn pty_resize(state: State<'_, Ptys>, id: u32, cols: u16, rows: u16) -> Result<(), String> {
     let s = session(&state, id)?;
     let m = s.master.lock().map_err(err)?;
-    m.resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 }).map_err(err)
+    m.resize(pty_size(cols, rows)).map_err(err)
+}
+
+/// A console size ConPTY accepts: at least 1x1 (a hidden or collapsed pane can measure 0), and
+/// capped so a bogus value can't ask for a huge buffer.
+fn pty_size(cols: u16, rows: u16) -> PtySize {
+    PtySize { rows: rows.clamp(1, 1000), cols: cols.clamp(1, 1000), pixel_width: 0, pixel_height: 0 }
 }
 
 #[tauri::command(async)]
@@ -279,6 +302,16 @@ pub fn pty_kill(state: State<'_, Ptys>, id: u32) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::encode_command;
+
+    #[test]
+    fn clamps_console_size() {
+        let s = super::pty_size(0, 0);
+        assert_eq!((s.cols, s.rows), (1, 1));
+        let s = super::pty_size(120, 30);
+        assert_eq!((s.cols, s.rows), (120, 30));
+        let s = super::pty_size(u16::MAX, u16::MAX);
+        assert_eq!((s.cols, s.rows), (1000, 1000));
+    }
 
     #[test]
     fn encodes_like_powershell() {
