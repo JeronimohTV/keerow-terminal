@@ -13,6 +13,10 @@ export class SlashMenu {
   readonly el = document.createElement("div");
   private matches: MenuEntry[] = [];
   private index = 0;
+  /** The command-name text the matches were built for. */
+  private query = "";
+  /** The user moved the highlight with the arrow keys since the last change to the query. */
+  private navigated = false;
 
   constructor(
     private entries: () => MenuEntry[],
@@ -36,6 +40,12 @@ export class SlashMenu {
     const contains = all.filter((e) => !starts.includes(e) && e.name.toLowerCase().includes(q));
     this.matches = [...starts, ...contains];
     if (!this.matches.length) return this.close();
+    // A new query starts from the top match, so Enter can't pick a row the user never chose.
+    if (q !== this.query) {
+      this.query = q;
+      this.index = 0;
+      this.navigated = false;
+    }
     this.index = Math.min(this.index, this.matches.length - 1);
     this.render();
     this.el.hidden = false;
@@ -44,6 +54,8 @@ export class SlashMenu {
   close() {
     this.el.hidden = true;
     this.index = 0;
+    this.query = "";
+    this.navigated = false;
   }
 
   /** Arrow keys, Tab and Enter while open. Returns true if the key was handled. */
@@ -52,8 +64,15 @@ export class SlashMenu {
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       const step = e.key === "ArrowDown" ? 1 : -1;
       this.index = (this.index + step + this.matches.length) % this.matches.length;
+      this.navigated = true;
       this.render();
       return true;
+    }
+    // Enter on a command typed out in full runs it (the pane submits it), unless the user arrowed
+    // to another row. Tab always fills in the highlighted command.
+    if (e.key === "Enter" && !e.shiftKey && !this.navigated && this.matches.some((m) => m.name.toLowerCase() === this.query)) {
+      this.close();
+      return false;
     }
     if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
       this.onPick(this.matches[this.index]);
