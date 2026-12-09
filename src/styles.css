@@ -95,7 +95,8 @@ body {
 .has-splits .leaf.active::after {
   content: "";
   position: absolute;
-  inset: -2px;
+  /* Inside the pane: outside it, .stage clips the ring where a pane touches the window edge. */
+  inset: 0;
   border: 1px solid color-mix(in srgb, var(--c-accent) 60%, transparent);
   border-radius: 3px;
   pointer-events: none;
