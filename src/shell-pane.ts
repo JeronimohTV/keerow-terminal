@@ -23,6 +23,8 @@ export interface ShellPaneEvents {
   onFocus?: () => void;
   /** `kiro-cli` was typed in this shell (PowerShell hook): open Kiro in this folder. */
   onOpenKiro?: (cwd: string) => void;
+  /** The shell couldn't be started. The pane shows why and offers Enter to retry. */
+  onSpawnFailed?: (message: string) => void;
 }
 
 function xtermTheme(theme: Theme): ITheme {
@@ -161,16 +163,18 @@ export class ShellPane implements Pane {
       if (this.disposed) return; // killed on purpose (closed, or swapped for a Kiro pane)
       this.events.onExit?.(code);
     };
+    const size = { cols: this.term.cols, rows: this.term.rows };
     let spawned: Spawned;
     try {
-      spawned = await invoke<Spawned>("pty_spawn", {
-        profile: this.profile,
-        cwd: this.cwd,
-        cols: this.term.cols,
-        rows: this.term.rows,
-        onData,
-        onExit,
-      });
+      spawned = await invoke<Spawned>("pty_spawn", { profile: this.profile, cwd: this.cwd, ...size, onData, onExit });
+    } catch (e) {
+      if (this.disposed) return;
+      // Say why in the pane instead of leaving it blank on "Starting"; Enter tries again.
+      const message = String(e);
+      this.exited = true;
+      this.term.write(`\x1b[31mCouldn't start the shell: ${message}\x1b[0m\r\n\x1b[90mPress Enter to try again.\x1b[0m\r\n`);
+      this.events.onSpawnFailed?.(message);
+      return;
     } finally {
       this.spawning = false;
     }
@@ -181,6 +185,10 @@ export class ShellPane implements Pane {
     this.id = spawned.id;
     this.token = spawned.token;
     this.exited = false;
+    // A resize while pty_spawn was in flight had no shell to reach (onResize skips a null id).
+    if (this.term.cols !== size.cols || this.term.rows !== size.rows) {
+      invoke("pty_resize", { id: this.id, cols: this.term.cols, rows: this.term.rows }).catch(() => {});
+    }
     this.events.onStart?.(spawned.shell);
   }
 

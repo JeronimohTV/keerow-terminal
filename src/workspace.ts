@@ -180,6 +180,11 @@ export class Workspace {
         },
         onFocus: () => this.setActive(leaf),
         onOpenKiro: (dir) => this.shellToKiro(leaf, dir),
+        onSpawnFailed: () => {
+          leaf.shell = "Not started";
+          leaf.running = false;
+          this.refresh(leaf);
+        },
       },
       intro,
       cwd,
