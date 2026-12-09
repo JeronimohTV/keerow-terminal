@@ -3,13 +3,16 @@
 #
 #   powershell -ExecutionPolicy Bypass -File scripts\make-icon.ps1 [-Purple '#740096'] [-Black '#000000']
 #
-# Run from the project root. The dev session only picks up a new icon after a rebuild, so this
+# Works from any folder. The dev session only picks up a new icon after a rebuild, so this
 # touches tauri.conf.json to trigger one.
 param(
   [string]$Purple = '#8B3290',
   [string]$Black = '#000000'
 )
 $ErrorActionPreference = 'Stop'
+# Paths below are relative to the project root, so work from there wherever this was started.
+Push-Location (Split-Path -Parent $PSScriptRoot)
+trap { Pop-Location; break }
 Add-Type -AssemblyName System.Drawing
 
 # Decode the half-block art into a pixel grid, then take every 2nd dot: the art is a 2x upscale of a 24x24 drawing.
@@ -89,3 +92,4 @@ if ($LASTEXITCODE -ne 0) { throw "tauri icon failed with exit code $LASTEXITCODE
 Remove-Item -Recurse src-tauri\icons\android, src-tauri\icons\ios -ErrorAction SilentlyContinue
 (Get-Item src-tauri\tauri.conf.json).LastWriteTime = Get-Date
 Write-Host 'Icon set generated; tauri.conf.json touched so the next build embeds it.'
+Pop-Location
