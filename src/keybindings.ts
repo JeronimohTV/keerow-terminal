@@ -35,6 +35,18 @@ export function chord(e: KeyboardEvent): string {
   return [e.ctrlKey && "ctrl", e.altKey && "alt", e.shiftKey && "shift", e.code].filter(Boolean).join("+");
 }
 
+/**
+ * AltGr typing a character. Windows reports AltGr as Ctrl+Alt, so on German, Polish or Czech
+ * layouts AltGr+7 (`{`) would otherwise look like the Ctrl+Alt+7 shortcut. Besides the AltGraph
+ * modifier flag, a Ctrl+Alt key whose character isn't the key's own letter or digit is typing.
+ */
+export function isAltGrText(e: KeyboardEvent): boolean {
+  if (e.getModifierState?.("AltGraph")) return true;
+  if (!e.ctrlKey || !e.altKey || [...e.key].length !== 1) return false;
+  const own = /^(?:Key|Digit)(.)$/.exec(e.code)?.[1];
+  return own === undefined || e.key.toLowerCase() !== own.toLowerCase();
+}
+
 /** Human-readable label for a binding, e.g. "Ctrl+Shift+1". */
 export function label(binding: string): string {
   return binding

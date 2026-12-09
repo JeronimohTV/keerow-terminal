@@ -2,7 +2,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { invoke } from "@tauri-apps/api/core";
 import { ShellPane, type Pane } from "./shell-pane";
 import { KiroPane } from "./kiro-pane";
-import { DEFAULT_BINDINGS, chord, label, type Action } from "./keybindings";
+import { DEFAULT_BINDINGS, chord, isAltGrText, label, type Action } from "./keybindings";
 import type { Theme } from "./theme";
 
 export interface Profile {
@@ -416,7 +416,7 @@ export class Workspace {
   // ── Keys ──────────────────────────────
 
   private onKey(e: KeyboardEvent) {
-    if (e.type !== "keydown") return;
+    if (e.type !== "keydown" || isAltGrText(e)) return; // AltGr typing, not a shortcut
     const action = DEFAULT_BINDINGS[chord(e)];
     if (!action || !this.run(action)) return;
     e.preventDefault();
