@@ -125,12 +125,12 @@ body {
   scrollbar-width: thin;
   scrollbar-color: var(--c-border) transparent;
 }
-.side-empty, .side-session, .side-usage, .side-turn-meta { font-family: var(--font-secondary); font-style: var(--font-secondary-style); font-size: var(--font-secondary-size); color: var(--c-text-muted); }
+.side-empty, .side-turn-meta { font-family: var(--font-secondary); font-style: var(--font-secondary-style); font-size: var(--font-secondary-size); color: var(--c-text-muted); }
 .side-turn-meta { margin: 6px 0 0; overflow-wrap: anywhere; text-align: right; }
 .side-divider { margin: 8px 0 10px; border: 0; border-top: 1px solid var(--c-border); }
-.side-session, .side-usage { flex: none; padding: 6px var(--pad) 6px 12px; overflow-wrap: anywhere; text-align: right; user-select: text; }
-.side-session { font-style: normal; }
-.side-usage { font-style: normal; color: var(--c-callout); }
+/* The session total and plan usage at the panel's foot: the secondary font, but not italic. */
+.side-session, .side-usage { flex: none; padding: 6px var(--pad) 6px 12px; font-family: var(--font-secondary); font-style: normal; font-size: var(--font-secondary-size); color: var(--c-text-muted); overflow-wrap: anywhere; text-align: right; user-select: text; }
+.side-usage { padding-bottom: 8px; border-top: 1px solid var(--c-border); color: var(--c-callout); }
 
 /* Info panel: clock and weather on top, then the working folder and its subfolders. */
 .kiro-info { flex: 0 0 var(--info-w); width: var(--info-w); min-width: 0; display: flex; flex-direction: column; border-right: 1px solid var(--c-border); overflow: hidden; }
@@ -147,7 +147,8 @@ body {
 .info-weather-icon { color: var(--c-callout); font-size: 18px; }
 .info-weather-temp { color: var(--c-text); font-size: 18px; }
 .info-weather-label { color: var(--c-text); font-size: 13px; }
-.info-folder { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 4px; }
+/* The folder list keeps some room however much is stacked below it; it scrolls past that. */
+.info-folder { flex: 1; min-height: 96px; display: flex; flex-direction: column; gap: 4px; }
 .kiro-info .info-folder { padding-right: 0; } /* the list's scrollbar sits on the panel's edge */
 .info-folder-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding-right: 12px; }
 .info-browse { padding: 0; border: 0; background: none; font: inherit; font-size: 12px; color: var(--c-accent-soft); cursor: default; }
@@ -182,8 +183,6 @@ body {
   cursor: default;
 }
 .info-dir:hover { border-color: color-mix(in srgb, var(--c-success) 70%, transparent); background: color-mix(in srgb, var(--c-success) 12%, transparent); }
-/* The folder list keeps some room however much is stacked below it; it scrolls past that. */
-.info-folder { min-height: 96px; }
 
 /* Files Kiro changed this session, below the folder list. Newest first; scrolls when long. */
 .info-changed { flex: none; max-height: 30%; display: flex; flex-direction: column; gap: 4px; border-top: 1px solid var(--c-border); }
@@ -216,7 +215,6 @@ body {
 .info-item[data-status="connecting"] .info-dot, .info-item[data-status="loading"] .info-dot { color: var(--c-callout); animation: pulse 1s ease-in-out infinite; }
 .info-item[data-status="failed"] .info-dot, .info-item[data-status="error"] .info-dot { color: var(--c-error); }
 .info-item.skill .info-dot { color: var(--c-accent-soft); }
-.side-usage { padding-bottom: 8px; border-top: 1px solid var(--c-border); }
 .kiro-log {
   flex: 1;
   min-height: 0;
@@ -368,7 +366,6 @@ a.md-link:hover { text-decoration-color: currentColor; }
 .hud-sep { color: var(--c-text-muted); }
 
 /* ── Slash command menu (above the input) ── */
-.kiro-input-row { position: relative; }
 .slash-menu {
   position: absolute;
   left: 0;
@@ -385,7 +382,6 @@ a.md-link:hover { text-decoration-color: currentColor; }
   box-shadow: 0 -8px 24px rgb(0 0 0 / 0.45);
   font-size: 13px;
 }
-.slash-menu[hidden] { display: none; }
 .slash-item { display: flex; gap: 10px; align-items: baseline; padding: 3px 8px; border-radius: 4px; white-space: nowrap; }
 .slash-item.selected { background: var(--c-border); }
 .slash-name { color: var(--c-accent-soft); }
@@ -398,7 +394,7 @@ a.md-link:hover { text-decoration-color: currentColor; }
 .notice { margin: 8px 0; color: var(--c-text-muted); font-size: 13px; }
 .notice.error { color: var(--c-error); }
 
-.kiro-input-row { display: flex; gap: 8px; padding: 10px var(--pad) 2px; border-top: 1px solid var(--c-border); }
+.kiro-input-row { position: relative; display: flex; gap: 8px; padding: 10px var(--pad) 2px; border-top: 1px solid var(--c-border); }
 .kiro-prompt { color: var(--c-accent); line-height: 1.5; }
 .kiro-input {
   flex: 1;
@@ -465,7 +461,6 @@ a.md-link:hover { text-decoration-color: currentColor; }
   border-radius: 6px;
   box-shadow: 0 8px 24px rgb(0 0 0 / 0.5);
 }
-.menu[hidden] { display: none; }
 .menu-item {
   display: flex;
   justify-content: space-between;

@@ -61,14 +61,14 @@ export function buildBanner(theme: Theme): { el: HTMLElement; dispose: () => voi
 export function buildKiroHeader(engine: "v2" | "v3"): HTMLElement {
   const header = el("section", "kiro-header");
   header.append(el("div", "kh-title", `Welcome to Kiro CLI ${engine.toUpperCase()}`));
-  const learn = el("div", "kh-line");
+  const learn = el("div", "");
   const docs = `https://kiro.dev/docs/cli/${engine}/`;
   const link = el("a", "md-link", docs);
   link.href = docs;
   learn.append("Learn more: ", link);
   header.append(learn);
   if (engine === "v3") {
-    const v2 = el("div", "kh-line");
+    const v2 = el("div", "");
     v2.append(el("kbd", "", "kiro-cli --v2"), "   Launch the previous experience instead");
     header.append(v2);
   }
