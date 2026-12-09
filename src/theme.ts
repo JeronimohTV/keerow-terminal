@@ -7,13 +7,18 @@ export type AnsiColor =
   | "brightBlack" | "brightRed" | "brightGreen" | "brightYellow"
   | "brightBlue" | "brightMagenta" | "brightCyan" | "brightWhite";
 
+/** Theme colours. Each becomes a CSS variable: textMuted -> --c-text-muted. */
+export type ThemeColor =
+  | "background" | "surface" | "border" | "text" | "textMuted"
+  | "accent" | "accentSoft" | "accentDeep" | "toolCall" | "callout" | "success" | "error";
+
 export type MascotPosition = "top-left" | "top-center" | "top-right" | "hidden";
 
 export interface Theme {
   name: string;
   /** main: body text. secondary: brand, labels, status bar. Not used for the mascot. */
   fonts: Record<"main" | "secondary", { family: string; size: number; style?: "normal" | "italic" }>;
-  colors: Record<string, string>;
+  colors: Record<ThemeColor, string>;
   /** Shell panes. Font and size come from fonts.main. */
   terminal: {
     cursorStyle: "bar" | "block" | "underline";

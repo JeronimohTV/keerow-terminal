@@ -14,10 +14,8 @@
     "accentSoft": "#C68BFF",
     "accentDeep": "#3D0D63",
     "toolCall": "#3DDBD9",
-    "highlight": "#FF5FA2",
     "callout": "#F5C84C",
     "success": "#3EE58A",
-    "warning": "#FFD23F",
     "error": "#FF4D6A"
   },
   "terminal": {
