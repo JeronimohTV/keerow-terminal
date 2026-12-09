@@ -164,10 +164,12 @@ export class InfoPanel {
     this.changedKey = key;
     this.changedHead.textContent = files.length ? `Changed files (${files.length})` : "Changed files";
     if (!files.length) return this.changedList.replaceChildren(el("div", "info-muted", "No changes yet"));
-    const base = state.cwd.replace(/[\\/]+$/, "").toLowerCase();
+    // Compare with one kind of slash: Kiro can report C:/x/a.txt for a working folder of C:\x.
+    const norm = (p: string) => p.replace(/\\/g, "/").toLowerCase();
+    const base = norm(state.cwd).replace(/\/+$/, "");
     this.changedList.replaceChildren(
       ...files.map((f) => {
-        const inside = base && f.path.toLowerCase().startsWith(base) && /[\\/]/.test(f.path[base.length] ?? "");
+        const inside = base && norm(f.path).startsWith(base) && f.path[base.length] !== undefined && /[\\/]/.test(f.path[base.length]);
         const shown = inside ? f.path.slice(base.length + 1) : f.path;
         const name = shown.split(/[\\/]/).pop() ?? shown;
         const dir = shown.slice(0, shown.length - name.length).replace(/[\\/]$/, "");
@@ -261,8 +263,7 @@ export class InfoPanel {
     const sep = cwd.includes("/") && !cwd.includes("\\") ? "/" : "\\";
     const join = (name: string) => (cwd.endsWith(sep) ? cwd + name : cwd + sep + name);
     const rows: HTMLElement[] = [];
-    const isRoot = /^[a-z]:\\?$/i.test(cwd) || cwd === "/";
-    if (!isRoot) rows.push(this.dirRow("..", `${cwd}${sep}..`, "Up one folder"));
+    if (!isRootPath(cwd)) rows.push(this.dirRow("..", `${cwd}${sep}..`, "Up one folder"));
     for (const n of names) rows.push(this.dirRow(n, join(n), join(n)));
     if (!names.length) rows.push(el("div", "info-muted", "No subfolders"));
     this.list.replaceChildren(...rows);
@@ -282,4 +283,19 @@ export class InfoPanel {
     this.unsubscribe();
     this.el.remove();
   }
+}
+
+/**
+ * Whether a folder has no parent to go up to: a drive (C:\), `/`, a network share
+ * (\\server\share), or their long-path forms (\\?\C:\, \\?\UNC\server\share). Either slash.
+ */
+export function isRootPath(path: string): boolean {
+  const p = path.replace(/[\\/]+$/, "");
+  return (
+    p === "" ||
+    /^[a-z]:$/i.test(p) ||
+    /^[\\/]{2}[?.][\\/][a-z]:$/i.test(p) ||
+    /^[\\/]{2}[?.][\\/]unc[\\/][^\\/]+[\\/][^\\/]+$/i.test(p) ||
+    /^[\\/]{2}[^\\/?.][^\\/]*[\\/][^\\/]+$/.test(p)
+  );
 }
