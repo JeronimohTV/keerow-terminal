@@ -138,6 +138,7 @@ There aren't any published installers yet, so building from source is the way to
 - Session list, with resume and rename
 - A full code-editor input: multi-line editing, multiple cursors and prompt history
 - Git status in the info panel (branch, changed files, ahead or behind), shown only when you're working in a code project
+- A handover doc link in the prompt area: one click writes up where the session is (what was done, what's next, open questions) so you or another session can pick it up later
 - A settings screen, hot-reloading themes, and shareable theme packs
 - Published Windows installers
 
