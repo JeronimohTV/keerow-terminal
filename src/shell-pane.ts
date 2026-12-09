@@ -27,6 +27,12 @@ export interface ShellPaneEvents {
   onSpawnFailed?: (message: string) => void;
 }
 
+/** The Windows build, set once at startup (see setWindowsBuild); 0 when unknown. */
+let windowsBuild = 0;
+export function setWindowsBuild(build: number) {
+  windowsBuild = build;
+}
+
 function xtermTheme(theme: Theme): ITheme {
   const c = theme.colors;
   return {
@@ -79,8 +85,10 @@ export class ShellPane implements Pane {
       scrollback: t.scrollback,
       theme: xtermTheme(theme),
       allowTransparency: false,
-      // Tells xterm.js the far end is ConPTY, which changes how it handles reflow on resize.
-      windowsPty: { backend: "conpty" },
+      // Every profile (PowerShell, cmd, Git Bash, WSL) runs through ConPTY. With the build number,
+      // xterm.js knows whether ConPTY reflows (21376+) and then rewraps text on resize too;
+      // without it, reflow stays off and lines ending in a non-space are assumed to wrap.
+      windowsPty: { backend: "conpty", buildNumber: windowsBuild || undefined },
       // OSC 8 hyperlinks that programs print: Ctrl+click opens them, like Windows Terminal.
       linkHandler: { activate: (e, uri) => e.ctrlKey && openLink(uri), allowNonHttpProtocols: false },
     });

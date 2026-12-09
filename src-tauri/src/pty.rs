@@ -128,6 +128,42 @@ fn detect_profiles() -> Vec<Profile> {
     list
 }
 
+/// The Windows build number (e.g. 26100), or 0 when unknown. xterm.js needs it to know whether
+/// ConPTY reflows text on resize (build 21376 and later), and only then rewraps lines itself.
+/// RtlGetVersion reports the real version; GetVersionEx would claim 6.2 without a manifest entry.
+#[tauri::command]
+pub fn os_build() -> u32 {
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        struct OsVersionInfoW {
+            size: u32,
+            major: u32,
+            minor: u32,
+            build: u32,
+            platform: u32,
+            csd_version: [u16; 128],
+        }
+        #[link(name = "ntdll")]
+        unsafe extern "system" {
+            fn RtlGetVersion(info: *mut OsVersionInfoW) -> i32;
+        }
+        let mut v = OsVersionInfoW {
+            size: std::mem::size_of::<OsVersionInfoW>() as u32,
+            major: 0,
+            minor: 0,
+            build: 0,
+            platform: 0,
+            csd_version: [0; 128],
+        };
+        // SAFETY: `v` is a correctly sized OSVERSIONINFOW with its size field set, as the call requires.
+        if unsafe { RtlGetVersion(&mut v) } == 0 {
+            return v.build;
+        }
+    }
+    0
+}
+
 #[tauri::command]
 pub fn pty_profiles() -> Vec<Profile> {
     detect_profiles()
@@ -330,6 +366,13 @@ pub fn pty_kill(state: State<'_, Ptys>, id: u32) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::encode_command;
+
+    #[cfg(windows)]
+    #[test]
+    fn reads_the_windows_build() {
+        // Windows 10 1507 was build 10240; anything older can't run this app.
+        assert!(super::os_build() >= 10240);
+    }
 
     #[test]
     fn clamps_console_size() {

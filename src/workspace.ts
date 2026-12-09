@@ -1,6 +1,6 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { invoke } from "@tauri-apps/api/core";
-import { ShellPane, type Pane } from "./shell-pane";
+import { ShellPane, setWindowsBuild, type Pane } from "./shell-pane";
 import { KiroPane } from "./kiro-pane";
 import { DEFAULT_BINDINGS, chord, isAltGrText, label, type Action } from "./keybindings";
 import type { Theme } from "./theme";
@@ -80,7 +80,8 @@ export class Workspace {
 
   static async create(content: HTMLElement, tabStrip: HTMLElement, theme: Theme, events?: WorkspaceEvents) {
     await Promise.all([invoke("pty_reset"), invoke("acp_reset")]);
-    const shells = await invoke<Profile[]>("pty_profiles");
+    const [shells, build] = await Promise.all([invoke<Profile[]>("pty_profiles"), invoke<number>("os_build").catch(() => 0)]);
+    setWindowsBuild(build);
     return new Workspace(content, tabStrip, theme, [KIRO_PROFILE, ...shells], events);
   }
 

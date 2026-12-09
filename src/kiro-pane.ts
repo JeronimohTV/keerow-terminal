@@ -113,6 +113,8 @@ export class KiroPane {
   /** Blocks opened by a HUD click, so a second click on the same item can remove them. */
   private hudPanel: { command: string; nodes: Node[] } | null = null;
   private inputObserver?: ResizeObserver;
+  /** A session/load is replaying history: its turn_completions are old turns. */
+  private replaying = false;
   private banner?: ReturnType<typeof buildBanner>;
   /** Full agent text per completed turn, newest last (for /copy). */
   private responses: string[] = [];
@@ -557,6 +559,7 @@ export class KiroPane {
     const previous = this.sessionId;
     this.retireSession();
     this.sessionId = sessionId; // set first so the replayed updates are accepted
+    this.replaying = true;
     this.setBusy(true);
     try {
       const res = await this.client.request<any>("session/load", { sessionId, cwd: this.cwd, mcpServers: [] });
@@ -574,6 +577,8 @@ export class KiroPane {
       if (previous) this.notice("Still in the previous conversation.");
     } finally {
       this.prune(); // a long session's replay can be bigger than the limits
+      this.replaying = false;
+      this.refreshUsage();
       this.setBusy(false);
       this.status();
     }
@@ -875,10 +880,15 @@ export class KiroPane {
     if (u.title && (k?.kind === "focus_update" || !k?.kind)) this.events.onTitle?.(u.title);
     if (typeof k?.contextUsage?.usagePercentage === "number") this.state.setContext(k.contextUsage.usagePercentage, k.breakdown);
     if (k?.kind === "turn_completion") {
-      const credits = k.promptTurnSummaries?.[0]?.usage;
+      // One summary per turn in practice (seen with several tool calls), but add up every
+      // credit entry in case Kiro splits a turn.
+      const summaries: any[] = Array.isArray(k.promptTurnSummaries) ? k.promptTurnSummaries : [];
+      const counted = summaries.filter((s) => typeof s?.usage === "number" && (s.unit ?? "credit") === "credit");
+      const credits = counted.length ? counted.reduce((sum, s) => sum + s.usage, 0) : null;
       const secs = typeof k.elapsedTime === "number" ? k.elapsedTime / 1000 : null;
-      this.activity.turnDone(typeof credits === "number" ? credits : null, secs);
-      this.refreshUsage();
+      this.activity.turnDone(credits, secs);
+      // A resume replays every turn_completion; plan usage is fetched once after it instead.
+      if (!this.replaying) this.refreshUsage();
       this.scrollToEnd();
     }
   }

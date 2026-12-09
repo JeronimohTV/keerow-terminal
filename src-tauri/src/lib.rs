@@ -14,6 +14,7 @@ pub fn run() {
         .manage(acp::Agents::default())
         .invoke_handler(tauri::generate_handler![
             pty::pty_profiles,
+            pty::os_build,
             pty::pty_reset,
             pty::pty_spawn,
             pty::pty_write,
