@@ -88,7 +88,9 @@ export class ShellPane implements Pane {
 
   async open() {
     // xterm.js measures the cell size once, so the font must be loaded first.
-    await document.fonts.load(`${this.theme.fonts.main.size}px "Space Mono"`);
+    // Load the theme's own font list (whichever entries are web fonts), not a fixed name.
+    const font = this.theme.fonts.main;
+    await document.fonts.load(`${font.size}px ${font.family}`).catch(() => []);
     if (this.disposed) return; // closed while the font loaded
     this.term.loadAddon(this.fit);
     // Plain URLs in shell output: Ctrl+click opens them, so a normal click can still select text.
