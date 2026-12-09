@@ -64,7 +64,10 @@ export function buildKiroHeader(engine: "v2" | "v3"): HTMLElement {
   const header = el("section", "kiro-header");
   header.append(el("div", "kh-title", `Welcome to Kiro CLI ${engine.toUpperCase()}`));
   const learn = el("div", "kh-line");
-  learn.append("Learn more: ", el("span", "md-link", `https://kiro.dev/docs/cli/${engine}/`));
+  const docs = `https://kiro.dev/docs/cli/${engine}/`;
+  const link = el("a", "md-link", docs);
+  link.href = docs;
+  learn.append("Learn more: ", link);
   header.append(learn);
   if (engine === "v3") {
     const v2 = el("div", "kh-line");

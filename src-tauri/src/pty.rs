@@ -103,11 +103,28 @@ fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
-/// Runs at shell start. Replaces PowerShell's default prompt ("PS C:\path> ") with one
-/// without the "PS " prefix. A custom prompt from the user's profile is left alone.
+/// Runs at shell start, after the user's profile.
+/// - Replaces PowerShell's default prompt ("PS C:\path> ") with one without the "PS " prefix.
+///   A custom prompt from the user's profile is left alone.
+/// - Defines `kiro-cli` so that `kiro-cli` or `kiro-cli chat` on its own opens a keerow Kiro pane in the
+///   current folder (private OSC 7777, folder base64-encoded). Any other arguments run the real CLI;
+///   `kiro-cli --classic` runs Kiro's own interface in the shell.
 const STARTUP_SCRIPT: &str = r#"
 if ((Get-Command prompt).ScriptBlock.ToString() -match '"PS \$\(') {
   function global:prompt { "$($executionContext.SessionState.Path.CurrentLocation)$('>' * ($nestedPromptLevel + 1)) " }
+}
+function global:kiro-cli {
+  $exe = Get-Command kiro-cli -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($args.Count -eq 0 -or ($args.Count -eq 1 -and $args[0] -eq 'chat')) {
+    $dir = (Get-Location).ProviderPath
+    $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($dir))
+    [Console]::Write("$([char]27)]7777;keerow;open-kiro;$b64$([char]7)")
+    return
+  }
+  if (-not $exe) { Write-Error 'kiro-cli is not installed or not on PATH.'; return }
+  $rest = @($args | Where-Object { $_ -ne '--classic' })
+  if ($args -contains '--classic' -and $rest.Count -eq 0) { $rest = @('chat') }
+  & $exe.Source @rest
 }
 "#;
 
@@ -131,6 +148,7 @@ pub fn pty_spawn(
     app: AppHandle,
     state: State<'_, Ptys>,
     profile: String,
+    cwd: Option<String>,
     cols: u16,
     rows: u16,
     on_data: Channel<Response>,
@@ -155,9 +173,7 @@ pub fn pty_spawn(
         }
         ShellKind::Cmd | ShellKind::Wsl => {}
     }
-    if let Some(home) = std::env::var_os("USERPROFILE") {
-        cmd.cwd(home);
-    }
+    cmd.cwd(crate::dirs::start_dir(cwd.as_deref())?);
     cmd.env("TERM_PROGRAM", "keerow-terminal");
     cmd.env("COLORTERM", "truecolor");
 

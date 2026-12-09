@@ -2,10 +2,12 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { getVersion } from "@tauri-apps/api/app";
 import { applyTheme, type Theme } from "./theme";
 import { Workspace } from "./workspace";
+import { installLinkHandler } from "./links";
 import keerowDark from "./themes/keerow-dark.json";
 
 const theme = keerowDark as Theme;
 applyTheme(theme);
+installLinkHandler();
 
 const $ = <T extends HTMLElement>(sel: string) => document.querySelector<T>(sel)!;
 

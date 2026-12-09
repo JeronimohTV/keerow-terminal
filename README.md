@@ -49,8 +49,13 @@ Instead of wrapping Kiro's own terminal interface, keerow-terminal talks to Kiro
 - **Opens on launch:** a new window starts in a Kiro tab, with the keerow ghost, the welcome text and Kiro's own welcome lines at the top.
 - **Streaming replies:** answers stream in as clean formatted text, with code blocks, lists, headings and inline code.
 - **Thinking:** Kiro's thinking shows as a dim, collapsible block that folds away once the answer starts.
-- **Tool calls:** each one shows inline with a live status: pending ○, running ◌, done ✓, failed ✗.
-- **Approvals:** when Kiro wants permission, you get a card with its options. Click one or press its number key. **Nothing is ever auto-approved.**
+- **Activity panel:** Kiro's reasoning and tool calls sit in a panel on the right, beside the conversation, so the conversation stays clean. Each shows as a collapsed `Thinking >` or `Tool name >` entry with a live status for tools (pending ○, running ◌, done ✓, failed ✗). Click one to expand it: reasoning shows the full text, and a tool shows its input, the files it touched, the change as a diff and what it returned. Each turn ends with its credits and time, then a thin divider before the next turn. The bottom of the panel shows the session's credit total and, under a divider, your plan's usage (for example `1,881.65 / 5,000 credits`), refreshed after every turn. Themes can move the panel to the left or hide it (`layout.activity`), which puts the entries back inline.
+- **Links:** web links in Kiro's replies open in your browser with a click. In shell tabs, Ctrl+click a link, as in Windows Terminal. Only `http` and `https` links open.
+- **Approvals:** when Kiro asks for permission, you get a card with its options. Click one or press its number key. keerow-terminal never answers for you. Each card shows what the tool will actually do: the shell command, the files it touches, and the change as a coloured diff. Whether Kiro asks at all depends on your Kiro settings: with **Autopilot** on, or the **Approve for me** policy, Kiro runs some tools without asking. The policy is always shown above the input, and you can change it with `/autopilot` and `/permissions`.
+- **Info panel:** the left panel shows the time and date, today's weather where you are, and the folder Kiro works in with its subfolders. Click a subfolder (or `../`) to work there, or **Browse…** to pick any folder. If you're mid-conversation, it asks first, because changing folder starts a new conversation. Under the folders it lists the files Kiro changed this session, newest first, with the lines added and removed (click one to open the tool call that changed it). Below that are the MCP servers Kiro has loaded, with a status dot and tool count, and any skills it can use. Each list only shows when there's something in it. Themes can move or hide it, or turn the weather off (`layout.info`).
+- **Working folder:** you can also type `/cd` to pick another folder. `/cd F:\Code\my-project` and relative paths like `/cd ..` work too. In a PowerShell tab, typing `kiro-cli` turns that tab into Kiro, working in the tab's current folder. `/quit` takes you back to a shell in the same folder. `kiro-cli --classic` still runs Kiro's own interface in the shell.
+- **Session HUD:** the model, effort, allow policy and context used are always visible above the input. Click any of them to change it.
+- **Slash commands:** type `/` for a menu with your custom agents, steering docs and prompts, plus Kiro CLI's built-ins: `/model`, `/effort`, `/agent`, `/plan`, `/spec`, `/autopilot`, `/permissions`, `/cd`, `/clear`, `/chat`, `/sessions`, `/compact`, `/context`, `/recap`, `/copy`, `/title`, `/tools`, `/mcp`, `/help` and `/quit`. The few that need Kiro's own interface (like `/fullscreen` or `/checkpoint`) are marked in the menu. Run `kiro-cli chat` in a shell tab to use them.
 - **Turn stats:** credits and time show after each turn, and context usage shows in the status bar.
 - **Tab titles:** the tab is named after Kiro's session title.
 - **Drop to a shell:** `/quit`, or Ctrl+D on an empty input, turns the Kiro pane into a shell right where it is. If Kiro exits or can't start, you also land in a shell, with a note saying why.
@@ -125,16 +130,14 @@ There aren't any published installers yet, so building from source is the way to
 
 - The app only ever starts your shells and `kiro-cli acp`. The window can't ask it to run anything else.
 - Kiro's replies are fully escaped before they're shown, so a reply can't inject anything into the app.
-- No telemetry, accounts or tracking.
+- No telemetry, accounts or tracking. The weather widget is the only thing that calls out: it looks up a rough location from your IP address ([geojs.io](https://www.geojs.io)) and the forecast from [Open-Meteo](https://open-meteo.com), every 30 minutes. Set `layout.info.weather` to `false` to switch it off.
 
 ## Coming next
 
 - Kiro slash commands such as `/model` and `/agent`, with autocomplete
-- Tool call details: inputs, outputs and file diffs
 - Session list, with resume and rename
 - A full code-editor input: multi-line editing, multiple cursors and prompt history
-- Clickable links that open in your browser
-- Opening Kiro by typing `kiro-cli` in a shell tab
+- Git status in the info panel (branch, changed files, ahead or behind), shown only when you're working in a code project
 - A settings screen, hot-reloading themes, and shareable theme packs
 - Published Windows installers
 

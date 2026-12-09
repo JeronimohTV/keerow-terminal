@@ -1,0 +1,285 @@
+import { invoke } from "@tauri-apps/api/core";
+import type { KiroState } from "./state";
+
+/**
+ * Left-hand info panel: a clock with today's weather, the folder Kiro works in with its
+ * subfolders and a browse button, then the MCP servers and skills Kiro has loaded.
+ *
+ * Like the HUD and the activity panel it only reads KiroState and reports clicks, so the
+ * theme (`layout.info`) decides where it sits.
+ */
+
+export type InfoPosition = "left" | "right" | "hidden";
+
+export interface InfoPanelEvents {
+  /** A subfolder (or "..") was clicked: work there. */
+  onFolder: (path: string) => void;
+  /** The browse button: open the folder picker. */
+  onBrowse: () => void;
+  /** A changed file was clicked: show the tool call that changed it. */
+  onChangedFile: (toolCallId: string) => void;
+}
+
+function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?: string) {
+  const e = document.createElement(tag);
+  e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+// ── Weather ───────────────────────────
+
+/**
+ * Location from the public IP (geojs.io), weather from Open-Meteo. Neither needs a key or an account.
+ * Shared by every pane and refreshed every 30 minutes, so splits don't multiply the requests.
+ */
+interface Weather {
+  place: string;
+  temp: number;
+  feels: number;
+  high: number;
+  low: number;
+  code: number;
+  isDay: boolean;
+  rainChance: number | null;
+}
+
+const WEATHER_TTL = 30 * 60 * 1000;
+let weatherCache: { at: number; value: Promise<Weather> } | null = null;
+
+function getWeather(): Promise<Weather> {
+  if (weatherCache && Date.now() - weatherCache.at < WEATHER_TTL) return weatherCache.value;
+  const value = (async () => {
+    const geo = await (await fetch("https://get.geojs.io/v1/ip/geo.json")).json();
+    const lat = Number(geo.latitude);
+    const lon = Number(geo.longitude);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) throw new Error("Couldn't work out your location");
+    const url =
+      `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}` +
+      "&current=temperature_2m,apparent_temperature,weather_code,is_day" +
+      "&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto&forecast_days=1";
+    const w = await (await fetch(url)).json();
+    if (!w?.current) throw new Error(w?.reason ?? "No weather data");
+    return {
+      place: [geo.city, geo.country].filter(Boolean).join(", "),
+      temp: w.current.temperature_2m,
+      feels: w.current.apparent_temperature,
+      high: w.daily?.temperature_2m_max?.[0],
+      low: w.daily?.temperature_2m_min?.[0],
+      code: w.current.weather_code,
+      isDay: w.current.is_day === 1,
+      rainChance: w.daily?.precipitation_probability_max?.[0] ?? null,
+    };
+  })();
+  weatherCache = { at: Date.now(), value };
+  value.catch(() => (weatherCache = null)); // try again next time instead of caching the failure
+  return value;
+}
+
+/** WMO weather codes → a text symbol (U+FE0E asks for the plain glyph, not a colour emoji) and a label. */
+function describe(code: number, isDay: boolean): [string, string] {
+  const t = (s: string) => `${s}\uFE0E`;
+  if (code === 0) return [isDay ? t("☀") : t("☾"), "Clear"];
+  if (code <= 2) return [isDay ? t("☀") : t("☾"), code === 1 ? "Mostly clear" : "Partly cloudy"];
+  if (code === 3) return [t("☁"), "Overcast"];
+  if (code === 45 || code === 48) return ["≋", "Fog"];
+  if (code >= 51 && code <= 57) return [t("☂"), "Drizzle"];
+  if ((code >= 61 && code <= 67) || (code >= 80 && code <= 82)) return [t("☂"), code >= 80 ? "Showers" : "Rain"];
+  if ((code >= 71 && code <= 77) || code === 85 || code === 86) return [t("❄"), "Snow"];
+  if (code >= 95) return [t("⚡"), "Thunderstorms"];
+  return [t("☁"), "Cloudy"];
+}
+
+const deg = (n: number) => `${Math.round(n)}°`;
+
+// ── Panel ─────────────────────────────
+
+export class InfoPanel {
+  readonly el = el("aside", "kiro-info");
+  private time = el("div", "info-time");
+  private date = el("div", "info-date");
+  private weather = el("div", "info-weather");
+  private path = el("div", "info-path");
+  private list = el("div", "info-dirs");
+  /** Files Kiro changed this session. */
+  private changedHead = el("div", "info-label", "Changed files");
+  private changedList = el("div", "info-changed-list");
+  private changedKey = "";
+  /** MCP servers and skills. */
+  private loaded = el("section", "info-loaded");
+  private loadedKey = "";
+  private timer: number | undefined;
+  private weatherTimer: number | undefined;
+  private unsubscribe: () => void;
+  private shownCwd = "";
+
+  constructor(
+    readonly position: InfoPosition,
+    state: KiroState,
+    private events: InfoPanelEvents,
+    showWeather = true,
+  ) {
+    this.el.dataset.position = position;
+
+    const clock = el("section", "info-clock");
+    clock.append(this.time, this.date);
+    const sections: HTMLElement[] = [clock];
+    if (showWeather) {
+      // Its own section so the divider between the clock and the weather spans the panel.
+      const weather = el("section", "info-weather-box");
+      weather.append(this.weather);
+      sections.push(weather);
+    }
+
+    const folder = el("section", "info-folder");
+    const head = el("div", "info-folder-head");
+    const browse = el("button", "info-browse", "Browse…");
+    browse.title = "Choose another folder for Kiro to work in";
+    browse.addEventListener("click", () => this.events.onBrowse());
+    head.append(el("span", "info-label", "Folder"), browse);
+    folder.append(head, this.path, this.list);
+
+    const changed = el("section", "info-changed");
+    changed.append(this.changedHead, this.changedList);
+
+    this.el.append(...sections, folder, changed, this.loaded);
+
+    this.tick();
+    if (showWeather) {
+      this.loadWeather();
+      this.weatherTimer = window.setInterval(() => this.loadWeather(), WEATHER_TTL);
+    }
+    this.unsubscribe = state.subscribe(() => {
+      if (state.cwd !== this.shownCwd) this.loadFolder(state.cwd);
+      this.renderChanged(state);
+      this.renderLoaded(state);
+    });
+  }
+
+  /** Newest first. Paths inside the working folder are shown relative to it. */
+  private renderChanged(state: KiroState) {
+    const files = [...state.changedFiles.values()].reverse();
+    const key = JSON.stringify([state.cwd, files]);
+    if (key === this.changedKey) return;
+    this.changedKey = key;
+    this.changedHead.textContent = files.length ? `Changed files (${files.length})` : "Changed files";
+    if (!files.length) return this.changedList.replaceChildren(el("div", "info-muted", "No changes yet"));
+    const base = state.cwd.replace(/[\\/]+$/, "").toLowerCase();
+    this.changedList.replaceChildren(
+      ...files.map((f) => {
+        const inside = base && f.path.toLowerCase().startsWith(base) && /[\\/]/.test(f.path[base.length] ?? "");
+        const shown = inside ? f.path.slice(base.length + 1) : f.path;
+        const name = shown.split(/[\\/]/).pop() ?? shown;
+        const dir = shown.slice(0, shown.length - name.length).replace(/[\\/]$/, "");
+        const row = el("button", "info-file");
+        row.dataset.change = f.change;
+        row.append(el("span", "info-file-name", name));
+        if (dir) row.append(el("span", "info-file-dir", dir));
+        const counts = el("span", "info-file-counts");
+        if (f.change === "deleted" || f.change === "moved") counts.textContent = f.change;
+        else counts.append(el("span", "add", `+${f.added}`), el("span", "del", `−${f.removed}`));
+        row.append(counts);
+        row.title = `${f.path}\n${f.change[0].toUpperCase()}${f.change.slice(1)} this session. Click to see the change.`;
+        row.addEventListener("click", () => this.events.onChangedFile(f.toolCallId));
+        return row;
+      }),
+    );
+  }
+
+  /**
+   * MCP servers (with a status dot and tool count) and skills, each shown only when there are any.
+   * The whole section hides when both are empty.
+   */
+  private renderLoaded(state: KiroState) {
+    const key = JSON.stringify([state.mcpServers, state.skills.map((s) => s.name)]);
+    if (key === this.loadedKey) return;
+    this.loadedKey = key;
+    const parts: HTMLElement[] = [];
+    if (state.mcpServers.length) {
+      parts.push(el("div", "info-label", "MCP servers"));
+      for (const s of state.mcpServers) {
+        const row = el("div", "info-item");
+        row.dataset.status = s.status;
+        row.append(el("span", "info-dot", "•"), el("span", "info-item-name", s.name));
+        if (s.toolCount) row.append(el("span", "info-item-meta", `${s.toolCount} tools`));
+        row.title = `${s.name}: ${s.status}${s.toolCount ? `, ${s.toolCount} tools` : ""}`;
+        parts.push(row);
+      }
+    }
+    if (state.skills.length) {
+      parts.push(el("div", "info-label", "Skills"));
+      for (const s of state.skills) {
+        const row = el("div", "info-item skill");
+        row.append(el("span", "info-dot", "•"), el("span", "info-item-name", s.name));
+        row.title = s.description || s.name;
+        parts.push(row);
+      }
+    }
+    this.loaded.replaceChildren(...parts);
+    this.loaded.hidden = !parts.length;
+  }
+
+  /** Redraw the clock, then again at the start of the next minute. */
+  private tick() {
+    const now = new Date();
+    this.time.textContent = now.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+    this.date.textContent = now.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+    this.timer = window.setTimeout(() => this.tick(), 60_000 - (now.getSeconds() * 1000 + now.getMilliseconds()) + 50);
+  }
+
+  private async loadWeather() {
+    if (!this.weather.childElementCount) this.weather.replaceChildren(el("div", "info-muted", "Getting the weather…"));
+    try {
+      const w = await getWeather();
+      const [symbol, label] = describe(w.code, w.isDay);
+      const now = el("div", "info-weather-now");
+      now.append(el("span", "info-weather-icon", symbol), el("span", "info-weather-temp", deg(w.temp)), el("span", "info-weather-label", label));
+      const range = [Number.isFinite(w.high) ? `H ${deg(w.high)}` : null, Number.isFinite(w.low) ? `L ${deg(w.low)}` : null, w.rainChance !== null ? `Rain ${w.rainChance}%` : null]
+        .filter(Boolean)
+        .join(" · ");
+      this.weather.replaceChildren(now, el("div", "info-muted", range), el("div", "info-muted", w.place));
+      this.weather.title = `Feels like ${deg(w.feels)}. Location from your IP address; weather from Open-Meteo.`;
+    } catch (e) {
+      this.weather.replaceChildren(el("div", "info-muted", "Weather unavailable"));
+      this.weather.title = String(e instanceof Error ? e.message : e);
+    }
+  }
+
+  private async loadFolder(cwd: string) {
+    this.shownCwd = cwd;
+    this.path.textContent = cwd || "…";
+    this.path.title = cwd;
+    if (!cwd) return this.list.replaceChildren();
+    let names: string[];
+    try {
+      names = await invoke<string[]>("list_dirs", { path: cwd });
+    } catch (e) {
+      if (this.shownCwd === cwd) this.list.replaceChildren(el("div", "info-muted", String(e)));
+      return;
+    }
+    if (this.shownCwd !== cwd) return; // moved on while this was loading
+    const sep = cwd.includes("/") && !cwd.includes("\\") ? "/" : "\\";
+    const join = (name: string) => (cwd.endsWith(sep) ? cwd + name : cwd + sep + name);
+    const rows: HTMLElement[] = [];
+    const isRoot = /^[a-z]:\\?$/i.test(cwd) || cwd === "/";
+    if (!isRoot) rows.push(this.dirRow("..", `${cwd}${sep}..`, "Up one folder"));
+    for (const n of names) rows.push(this.dirRow(n, join(n), join(n)));
+    if (!names.length) rows.push(el("div", "info-muted", "No subfolders"));
+    this.list.replaceChildren(...rows);
+    this.list.scrollTop = 0;
+  }
+
+  private dirRow(label: string, path: string, title: string) {
+    const b = el("button", "info-dir", label);
+    b.title = `${title}. Click to work here.`;
+    b.addEventListener("click", () => this.events.onFolder(path));
+    return b;
+  }
+
+  dispose() {
+    window.clearTimeout(this.timer);
+    window.clearInterval(this.weatherTimer);
+    this.unsubscribe();
+    this.el.remove();
+  }
+}

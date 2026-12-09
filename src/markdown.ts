@@ -2,7 +2,7 @@
  * Small markdown renderer for agent replies.
  *
  * Everything is HTML-escaped first, so agent output can never inject markup into the app.
- * Links render as styled text (not clickable) until the app can open them in the browser safely.
+ * Web links are clickable and open in the browser through the backend, which only accepts http(s).
  * Unclosed code fences are treated as code to the end, so streaming replies render cleanly.
  */
 
@@ -17,9 +17,19 @@ function inline(text: string): string {
     .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
     .replace(/(^|[^\w*])\*(?!\s)(.+?)\*(?!\w)/g, "$1<em>$2</em>")
     .replace(/(^|[^\w])_(?!\s)(.+?)_(?!\w)/g, "$1<em>$2</em>")
-    .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, '<span class="md-link" title="$2">$1</span>')
-    .replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, '$1<span class="md-link">$2</span>');
+    .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, label, href) => link(href, label))
+    .replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, (_, pre, url) => {
+      // Sentence punctuation after a bare URL isn't part of it.
+      const [, body, tail] = url.match(/^(.*?)([.,;:!?'"]*)$/)!;
+      return `${pre}${link(body, body)}${tail}`;
+    });
   return s.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${codes[Number(i)]}</code>`);
+}
+
+/** Web links become clickable; anything else (file paths, other schemes) stays plain styled text. */
+function link(href: string, label: string): string {
+  if (!/^https?:\/\/\S/i.test(href)) return `<span class="md-link" title="${href}">${label}</span>`;
+  return `<a class="md-link" href="${href}" title="${href}">${label}</a>`;
 }
 
 export function renderMarkdown(src: string): string {

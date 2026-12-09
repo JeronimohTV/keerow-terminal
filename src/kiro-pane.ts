@@ -1,11 +1,20 @@
 import { getVersion } from "@tauri-apps/api/app";
+import { invoke } from "@tauri-apps/api/core";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { AcpClient, AcpError } from "./acp-client";
 import { buildBanner, buildKiroHeader } from "./banner";
 import { renderMarkdown } from "./markdown";
+import { KiroState } from "./kiro/state";
+import { KiroHud, DEFAULT_HUD_ITEMS } from "./kiro/hud";
+import { BUILTIN_COMMANDS, UNAVAILABLE_MESSAGE, findBuiltin, type Choice, type CommandContext } from "./kiro/commands";
+import { SlashMenu, type MenuEntry } from "./kiro/autocomplete";
+import { fileChange, mergeToolInfo, renderToolCall, renderToolDetails, type ToolInfo } from "./kiro/tool-details";
+import { ActivityPanel, activityEntry } from "./kiro/activity";
+import { InfoPanel } from "./kiro/info-panel";
 import type { Theme } from "./theme";
 
 export interface KiroPaneEvents {
-  /** Status text for the status bar, e.g. "Kiro CLI · 1.3% context". */
+  /** Status text for the status bar. */
   onStatus?: (text: string, running: boolean) => void;
   onTitle?: (title: string) => void;
   onFocus?: () => void;
@@ -19,8 +28,16 @@ interface PermissionOption {
   kind: "allow_once" | "allow_always" | "reject_once" | "reject_always" | string;
 }
 
-const QUIT_COMMANDS = new Set(["/quit", "/exit", "/q", "exit", "quit"]);
+interface AgentCommand {
+  name: string;
+  description: string;
+  hint?: string;
+}
+
+/** Bare words that also quit, for people who type them out of habit. */
+const QUIT_WORDS = new Set(["exit", "quit"]);
 const TOOL_STATUS: Record<string, string> = { pending: "○", in_progress: "◌", completed: "✓", failed: "✗" };
+const IDLE_PLACEHOLDER = "Ask Kiro anything  ·  / for commands  ·  /quit to drop to a shell";
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?: string) {
   const e = document.createElement(tag);
@@ -37,26 +54,70 @@ export class KiroPane {
   private cwd = "";
   private busy = false;
   private quitting = false;
-  private contextPct: number | null = null;
+
+  readonly state = new KiroState();
+  private agentCommands: AgentCommand[] = [];
+  private hud: KiroHud;
+  private menu: SlashMenu;
 
   private root = el("div", "kiro");
+  /** Top area: the conversation log with the activity panel beside it. */
+  private body = el("div", "kiro-body");
+  /** Everything right of the info panel: the log area above the HUD and prompt. */
+  private main = el("div", "kiro-main");
   private log = el("div", "kiro-log");
+  private activity: ActivityPanel;
+  private info: InfoPanel;
   private inputRow = el("div", "kiro-input-row");
   private input = el("textarea", "kiro-input");
 
   // Current streaming targets for the turn in progress.
   private agentMsg: { el: HTMLElement; text: string } | null = null;
+  private userMsg: { el: HTMLElement; text: string } | null = null;
   private thought: { el: HTMLDetailsElement; body: HTMLElement; text: string } | null = null;
-  private tools = new Map<string, HTMLElement>();
+  private tools = new Map<string, HTMLDetailsElement>();
+  /** Everything Kiro has sent about each tool call, for approval cards. */
+  private toolInfo = new Map<string, ToolInfo>();
+  /** Tool calls already counted in the changed-files list (a "completed" update can repeat). */
+  private recordedChanges = new Set<string>();
   private renderQueued = false;
-  private pendingPermission: ((optionId: string | null) => void) | null = null;
+  private promptObserver: ResizeObserver | null = null;
+  private pendingPermission: (() => void) | null = null;
+  private pendingChoice: (() => void) | null = null;
+  /** Blocks opened by a HUD click, so a second click on the same item can remove them. */
+  private hudPanel: { command: string; nodes: Node[]; observer: MutationObserver } | null = null;
+  /** Full agent text per completed turn, newest last (for /copy). */
+  private responses: string[] = [];
+  private turnText = "";
 
   constructor(
     private host: HTMLElement,
     private theme: Theme,
     private events: KiroPaneEvents = {},
+    /** Folder to work in; the home folder if not given. */
+    initialCwd?: string,
   ) {
+    this.cwd = initialCwd ?? "";
     this.client = this.makeClient();
+    this.activity = new ActivityPanel(theme.layout.activity?.position ?? "right", this.log);
+    const info = theme.layout.info;
+    this.info = new InfoPanel(
+      info?.position ?? "left",
+      this.state,
+      { onFolder: (p) => this.pickFolder(p), onBrowse: () => this.changeFolder(null), onChangedFile: (id) => this.revealTool(id) },
+      info?.weather ?? true,
+    );
+    const hud = theme.layout.hud;
+    this.hud = new KiroHud(this.state, hud?.items ?? DEFAULT_HUD_ITEMS, (cmd) => this.toggleHudPanel(cmd));
+    this.menu = new SlashMenu(
+      () => this.menuEntries(),
+      (entry) => {
+        this.input.value = `/${entry.name} `;
+        this.input.dispatchEvent(new Event("input"));
+        this.menu.close();
+        this.input.focus();
+      },
+    );
   }
 
   private makeClient() {
@@ -72,14 +133,59 @@ export class KiroPane {
 
   async open() {
     this.input.rows = 1;
-    this.input.placeholder = "Ask Kiro anything  ·  /quit to drop to a shell";
+    this.input.placeholder = IDLE_PLACEHOLDER;
     this.input.spellcheck = false;
-    this.inputRow.append(el("span", "kiro-prompt", ">"), this.input);
-    this.root.append(this.log, this.inputRow);
+    this.inputRow.append(this.menu.el, el("span", "kiro-prompt", ">"), this.input);
+    // The info panel runs the full height of the pane. Beside it, the log and the activity
+    // panel share the top, and the HUD and prompt run along the bottom.
+    this.body.append(this.log);
+    if (this.activity.position === "left") this.body.prepend(this.activity.el);
+    else if (this.activity.position === "right") this.body.append(this.activity.el);
+    this.main.append(this.body, this.inputRow);
+    this.root.append(this.main);
+    if (this.info.position === "left") this.root.prepend(this.info.el);
+    else if (this.info.position === "right") this.root.append(this.info.el);
+    this.mountHud();
     this.host.append(this.root);
+    this.trackPromptHeight();
     this.wireInput();
-    this.log.append(buildBanner(this.theme), buildKiroHeader(this.engine));
+    this.resetLog();
     await this.connect();
+  }
+
+  /**
+   * Height of the prompt area (HUD + input) as `--prompt-h`, so the info panel's bottom section
+   * can start on the same line as the HUD's top divider. Only side panels read it, so setting it
+   * can't resize the HUD or input and loop.
+   */
+  private trackPromptHeight() {
+    const measure = () => {
+      const top = this.hud.el.parentElement === this.main && !this.hud.el.hidden && this.hud.el.nextElementSibling === this.inputRow ? this.hud.el : this.inputRow;
+      const h = this.main.getBoundingClientRect().bottom - top.getBoundingClientRect().top;
+      this.root.style.setProperty("--prompt-h", `${Math.round(h)}px`);
+    };
+    this.promptObserver = new ResizeObserver(measure);
+    this.promptObserver.observe(this.inputRow);
+    this.promptObserver.observe(this.hud.el);
+  }
+
+  /** The HUD lives in a slot picked by the theme, so it can move without touching the pane. */
+  private mountHud() {
+    const position = this.theme.layout.hud?.position ?? "above-input";
+    if (position === "hidden") return;
+    if (position === "top") this.main.prepend(this.hud.el);
+    else if (position === "below-input") this.main.append(this.hud.el);
+    else this.main.insertBefore(this.hud.el, this.inputRow);
+    this.hud.el.dataset.position = position;
+  }
+
+  private resetLog() {
+    this.log.replaceChildren(buildBanner(this.theme), buildKiroHeader(this.engine));
+    this.agentMsg = this.userMsg = this.thought = null;
+    this.activity.reset();
+    this.tools.clear();
+    this.toolInfo.clear();
+    this.recordedChanges.clear();
   }
 
   focus() {
@@ -87,27 +193,53 @@ export class KiroPane {
   }
 
   private status(text?: string) {
-    const ctx = this.contextPct === null ? "" : ` · ${this.contextPct.toFixed(1)}% context`;
-    this.events.onStatus?.(text ?? `Kiro CLI${ctx}`, this.client.running);
+    this.events.onStatus?.(text ?? "Kiro CLI", this.client.running);
   }
 
   private async connect() {
     this.status("Starting Kiro CLI");
     try {
-      const { cwd } = await this.client.start(this.engine === "v2" ? "v2" : undefined);
+      const { cwd } = await this.client.start(this.engine === "v2" ? "v2" : undefined, this.cwd || undefined);
       this.cwd = cwd;
+      this.state.cwd = cwd;
       await this.client.request("initialize", {
         protocolVersion: 1,
         // keerow-terminal doesn't serve files or terminals to the agent; Kiro uses its own tools.
         clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
         clientInfo: { name: "keerow-terminal", version: await getVersion() },
       });
-      const session = await this.client.request<{ sessionId: string }>("session/new", { cwd, mcpServers: [] });
-      this.sessionId = session.sessionId;
-      this.status();
+      await this.startSession();
     } catch (e) {
       this.notice(e instanceof Error ? e.message : String(e), "error");
       this.status("Kiro CLI unavailable");
+    }
+  }
+
+  private async startSession() {
+    const session = await this.client.request<any>("session/new", { cwd: this.cwd, mcpServers: [] });
+    this.sessionId = session.sessionId;
+    this.state.setConfigOptions(session.configOptions);
+    this.state.setPresetStores(session._meta?.kiro?.presetStores);
+    this.status();
+    this.refreshUsage();
+  }
+
+  /**
+   * Plan credits used and the limit. The v3 engine answers `_kiro/account/getUsage`; the v2 engine
+   * only has the generic command route Kiro CLI's /usage uses. Both return the same `data`.
+   */
+  private async refreshUsage() {
+    if (!this.sessionId) return;
+    const sessionId = this.sessionId;
+    try {
+      const res = await this.client
+        .request<any>("_kiro/account/getUsage", { sessionId })
+        .catch(() => this.client.request<any>("_kiro.dev/commands/execute", { sessionId, command: { command: "usage", args: {} } }));
+      const b = (res?.data?.usageBreakdowns ?? []).find((x: any) => x?.hasLimit && x.limit > 0);
+      this.activity.setUsage(b ? { used: Math.max(0, b.used), limit: b.limit } : null, res?.message);
+    } catch (e) {
+      // Older kiro-cli or signed out: the row says so, and the tooltip carries Kiro's reason.
+      this.activity.setUsage(null, e instanceof AcpError ? e.rpc.message : String(e));
     }
   }
 
@@ -118,10 +250,18 @@ export class KiroPane {
       this.input.style.height = "auto";
       this.input.style.height = `${this.input.scrollHeight}px`;
     };
-    this.input.addEventListener("input", grow);
+    this.input.addEventListener("input", () => {
+      grow();
+      this.menu.update(this.input.value);
+    });
+    this.input.addEventListener("blur", () => this.menu.close());
     this.input.addEventListener("focus", () => this.events.onFocus?.());
     this.root.addEventListener("mousedown", () => this.events.onFocus?.());
     this.input.addEventListener("keydown", (e) => {
+      if (this.menu.handleKey(e)) {
+        e.preventDefault();
+        return;
+      }
       if (e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();
         const text = this.input.value;
@@ -129,9 +269,10 @@ export class KiroPane {
         this.input.value = "";
         grow();
         this.submit(text);
-      } else if (e.key === "Escape" && this.busy) {
+      } else if (e.key === "Escape" && (this.busy || this.pendingChoice)) {
         e.preventDefault();
-        this.cancel();
+        if (this.pendingChoice) this.pendingChoice();
+        else this.cancel();
       } else if (e.ctrlKey && e.key.toLowerCase() === "c" && this.busy && !window.getSelection()?.toString()) {
         e.preventDefault();
         this.cancel();
@@ -147,10 +288,187 @@ export class KiroPane {
   }
 
   private submit(text: string) {
+    this.releaseHudPanel(); // typing something new keeps any open panel as part of the history
     const cmd = text.trim();
-    if (QUIT_COMMANDS.has(cmd.toLowerCase())) return this.quit();
+    if (QUIT_WORDS.has(cmd.toLowerCase())) return this.quit();
     if (cmd === "kiro-cli --v2" || cmd === "kiro-cli --v3") return this.switchEngine(cmd.endsWith("v2") ? "v2" : "v3");
+    if (cmd.startsWith("/")) return this.runSlash(cmd);
     this.prompt(text);
+  }
+
+  // ── HUD panels ────────────────────────
+
+  /**
+   * A HUD click runs its command and remembers every block that command adds to the log.
+   * Clicking the same item again removes those blocks; clicking another item swaps them.
+   */
+  private toggleHudPanel(command: string) {
+    const open = this.hudPanel;
+    if (open) {
+      this.closeHudPanel();
+      if (open.command === command) return;
+    }
+    const nodes: Node[] = [];
+    const observer = new MutationObserver((records) => records.forEach((r) => r.addedNodes.forEach((n) => nodes.push(n))));
+    observer.observe(this.log, { childList: true });
+    this.hudPanel = { command, nodes, observer };
+    this.runSlash(command).finally(() => observer.disconnect());
+  }
+
+  private closeHudPanel() {
+    const panel = this.hudPanel;
+    if (!panel) return;
+    this.hudPanel = null;
+    panel.observer.disconnect();
+    this.pendingChoice?.(); // an open picker counts as part of the panel
+    for (const n of panel.nodes) n.parentNode?.removeChild(n);
+  }
+
+  /** Stop tracking the open panel without removing it. */
+  private releaseHudPanel() {
+    this.hudPanel?.observer.disconnect();
+    this.hudPanel = null;
+  }
+
+  // ── Slash commands ────────────────────
+
+  private menuEntries(): MenuEntry[] {
+    const builtin: MenuEntry[] = BUILTIN_COMMANDS.map((c) => ({
+      name: c.name,
+      args: c.args,
+      description: c.description,
+      source: "builtin",
+      available: !!c.run,
+    }));
+    const names = new Set(builtin.map((b) => b.name));
+    const kiro: MenuEntry[] = this.agentCommands
+      .filter((c) => !names.has(c.name))
+      .map((c) => ({ name: c.name, args: c.hint ? `[${c.hint}]` : undefined, description: c.description, source: "kiro", available: true }));
+    // Kiro's commands that override a built-in placeholder (e.g. a "review" prompt) become available.
+    for (const b of builtin) if (!b.available && this.agentCommands.some((c) => c.name === b.name)) b.available = true;
+    return [...builtin, ...kiro];
+  }
+
+  private async runSlash(text: string) {
+    const [, name = "", args = ""] = text.trim().match(/^\/(\S*)\s*([\s\S]*)$/) ?? [];
+    const advertised = this.agentCommands.some((c) => c.name === name);
+    const builtin = findBuiltin(name);
+    if (builtin?.run) {
+      this.log.append(el("div", "msg user cmd", text.trim()));
+      this.scrollToEnd(true);
+      try {
+        await builtin.run(this.commandContext(), args);
+      } catch (e) {
+        this.notice(e instanceof AcpError ? e.rpc.message : String(e), "error");
+      }
+      return;
+    }
+    // Commands Kiro advertises (custom agents, steering, prompts) are sent as prompt text, as ACP expects.
+    if (advertised) return this.prompt(text.trim());
+    if (builtin) return this.notice(UNAVAILABLE_MESSAGE(builtin.name));
+    this.notice(`Unknown command /${name}. Type / to see the commands.`, "error");
+  }
+
+  private commandContext(): CommandContext {
+    return {
+      state: this.state,
+      sessionId: this.sessionId,
+      cwd: this.cwd,
+      info: (t) => this.notice(t),
+      error: (t) => this.notice(t, "error"),
+      table: (title, rows) => this.table(title, rows),
+      choose: (title, choices) => this.choose(title, choices),
+      setConfig: (id, value) => this.setConfig(id, value),
+      request: (method, params) => this.client.request(method, params),
+      prompt: (t) => this.prompt(t),
+      newSession: (p) => this.newSession(p),
+      loadSession: (id) => this.loadSession(id),
+      setTitle: (t) => this.events.onTitle?.(t),
+      changeFolder: (p) => this.changeFolder(p),
+      lastResponses: (n) => this.responses.slice(-n).reverse(),
+      copy: (t) => invoke("clipboard_write", { text: t }),
+      quit: () => this.quit(),
+      commands: () => this.menuEntries().map((m) => ({ name: m.name, description: m.description, available: m.available })),
+    };
+  }
+
+  private async setConfig(configId: string, value: string) {
+    const res = await this.client.request<any>("session/set_config_option", { sessionId: this.sessionId, configId, value });
+    if (res?.configOptions) this.state.setConfigOptions(res.configOptions);
+  }
+
+  /**
+   * A folder clicked in the info panel. Moving starts a new conversation, so ask first
+   * when there's one in progress; an empty conversation just moves.
+   */
+  private async pickFolder(path: string) {
+    if (this.busy) return this.notice("Wait for Kiro to finish (or press Esc) before changing folder.", "error");
+    if (this.log.querySelector(".msg.user")) {
+      const name = path.split(/[\\/]+/).filter(Boolean).pop() ?? path;
+      const go = await this.choose(`Work in ${name === ".." ? "the parent folder" : name}? This starts a new conversation.`, [
+        { label: "Switch folder", value: true },
+        { label: "Stay here", value: false },
+      ]);
+      if (!go) return;
+    }
+    await this.changeFolder(path);
+  }
+
+  /**
+   * Kiro sessions belong to a folder, so moving means a new conversation there.
+   * The backend checks the folder exists; a relative path is taken from the current folder.
+   */
+  private async changeFolder(path: string | null) {
+    if (this.busy) return this.notice("Wait for Kiro to finish (or press Esc) before changing folder.", "error");
+    let target = path;
+    if (!target) {
+      const picked = await openDialog({ directory: true, multiple: false, defaultPath: this.cwd, title: "Choose a folder for Kiro" });
+      if (typeof picked !== "string") return;
+      target = picked;
+    }
+    let dir: string;
+    try {
+      dir = await invoke<string>("resolve_dir", { base: this.cwd, path: target });
+    } catch (e) {
+      return this.notice(String(e), "error");
+    }
+    if (dir.toLowerCase() === this.cwd.toLowerCase()) return this.notice(`Already working in ${dir}.`);
+    this.cwd = dir;
+    this.state.cwd = dir;
+    await this.newSession();
+    this.notice(`Working in ${dir}.`);
+  }
+
+  private async newSession(initialPrompt?: string) {
+    this.endStreams();
+    this.resetLog();
+    this.responses = [];
+    this.state.reset();
+    await this.startSession();
+    this.notice("Started a new conversation.");
+    if (initialPrompt) this.prompt(initialPrompt);
+  }
+
+  /** Resume a saved session. Kiro replays its history as session/update messages, which render as usual. */
+  private async loadSession(sessionId: string) {
+    this.endStreams();
+    this.resetLog();
+    this.responses = [];
+    this.state.reset();
+    this.sessionId = sessionId; // set first so the replayed updates are accepted
+    this.setBusy(true);
+    try {
+      const res = await this.client.request<any>("session/load", { sessionId, cwd: this.cwd, mcpServers: [] });
+      if (res?.configOptions) this.state.setConfigOptions(res.configOptions);
+      this.state.setPresetStores(res?._meta?.kiro?.presetStores);
+      this.endStreams();
+      this.notice("Resumed session.");
+    } catch (e) {
+      this.notice(e instanceof AcpError ? e.rpc.message : String(e), "error");
+    } finally {
+      this.setBusy(false);
+      this.status();
+    }
   }
 
   private quit() {
@@ -164,9 +482,10 @@ export class KiroPane {
     this.quitting = false;
     this.engine = engine;
     this.sessionId = null;
-    this.contextPct = null;
+    this.state.reset();
+    this.agentCommands = [];
     this.client = this.makeClient();
-    this.log.replaceChildren(buildBanner(this.theme), buildKiroHeader(engine));
+    this.resetLog();
     await this.connect();
   }
 
@@ -179,6 +498,7 @@ export class KiroPane {
     }
     this.log.append(el("div", "msg user", text));
     this.endStreams();
+    this.turnText = "";
     this.setBusy(true);
     this.scrollToEnd(true);
     try {
@@ -192,6 +512,7 @@ export class KiroPane {
     } catch (e) {
       if (!this.quitting) this.notice(e instanceof AcpError ? e.rpc.message : String(e), "error");
     } finally {
+      if (this.turnText.trim()) this.responses.push(this.turnText);
       this.endStreams();
       this.setBusy(false);
     }
@@ -199,71 +520,109 @@ export class KiroPane {
 
   private cancel() {
     if (!this.sessionId) return;
-    this.pendingPermission?.(null);
+    this.pendingPermission?.();
     this.client.notify("session/cancel", { sessionId: this.sessionId });
   }
 
   private setBusy(busy: boolean) {
     this.busy = busy;
     this.root.classList.toggle("busy", busy);
-    this.input.placeholder = busy ? "Working…  ·  Esc to cancel" : "Ask Kiro anything  ·  /quit to drop to a shell";
+    this.input.placeholder = busy ? "Working…  ·  Esc to cancel" : IDLE_PLACEHOLDER;
   }
 
   private endStreams() {
-    if (this.thought) this.thought.el.open = false;
+    this.endThought();
     this.agentMsg = null;
-    this.thought = null;
+    this.userMsg = null;
   }
 
   // ── Agent → app ───────────────────────
 
   private onNotification(method: string, params: any) {
+    if (method === "_kiro/tools/didChange") {
+      this.state.tools = (params?.tags ?? []).map((t: any) => ({ tag: t.tag, description: t.description ?? "", source: t.source ?? "" }));
+      return this.state.changed();
+    }
+    if (method === "_kiro/mcp/status") {
+      this.state.mcpServers = (params?.servers ?? []).map((s: any) => ({ name: s.name, status: s.status, toolCount: s.tools?.length ?? 0 }));
+      return this.state.changed();
+    }
+    if (method === "_kiro/progressive_context/items_changed") {
+      if (params?.status !== "success") return;
+      this.state.skills = (params.items ?? [])
+        .filter((i: any) => i?.type === "skill")
+        .map((i: any) => ({ name: i.name, description: i.description ?? "", scope: i.scope ?? "" }));
+      return this.state.changed();
+    }
     if (method !== "session/update" || params?.sessionId !== this.sessionId) return;
     const u = params.update;
     switch (u?.sessionUpdate) {
       case "agent_message_chunk":
         return this.appendAgentText(u.content);
+      case "user_message_chunk":
+        return this.appendUserText(u.content); // replayed history when resuming a session
       case "agent_thought_chunk":
         return this.appendThought(u.content);
       case "tool_call":
         return this.toolCall(u);
       case "tool_call_update":
         return this.toolUpdate(u);
+      case "config_option_update":
+        return this.state.setConfigOptions(u.configOptions);
+      case "available_commands_update":
+        this.agentCommands = (u.availableCommands ?? []).map((c: any) => ({ name: c.name, description: c.description ?? "", hint: c.input?.hint }));
+        return;
       case "session_info_update":
         return this.sessionInfo(u);
     }
   }
 
+  private appendUserText(content: any) {
+    if (content?.type !== "text") return;
+    if (!this.userMsg) {
+      this.endStreams();
+      const e = el("div", "msg user");
+      this.log.append(e);
+      this.userMsg = { el: e, text: "" };
+    }
+    this.userMsg.text += content.text;
+    this.userMsg.el.textContent = this.userMsg.text;
+    this.scrollToEnd();
+  }
+
   private appendAgentText(content: any) {
     if (content?.type !== "text") return;
-    if (this.thought) {
-      this.thought.el.open = false; // answer started: tuck the thinking away
-      this.thought = null;
-    }
+    this.userMsg = null;
+    if (this.thought) this.endThought();
     if (!this.agentMsg) {
       const e = el("div", "msg agent md");
       this.log.append(e);
       this.agentMsg = { el: e, text: "" };
     }
     this.agentMsg.text += content.text;
+    this.turnText += content.text;
     this.queueRender();
   }
 
+  /** Reasoning goes to the activity panel as a collapsed "Thinking >" entry. */
   private appendThought(content: any) {
     if (content?.type !== "text") return;
+    this.userMsg = null;
     if (!this.thought) {
-      const d = document.createElement("details");
-      d.className = "thought";
-      d.open = true;
-      d.append(el("summary", "", "Thinking"));
-      const body = el("div", "thought-body");
-      d.append(body);
-      this.log.append(d);
-      this.thought = { el: d, body, text: "" };
+      const { entry, body } = activityEntry("thought", "Thinking");
+      entry.classList.add("live");
+      body.classList.add("thought-body");
+      this.activity.add(entry);
+      this.thought = { el: entry, body, text: "" };
     }
     this.thought.text += content.text;
     this.thought.body.textContent = this.thought.text;
-    this.scrollToEnd();
+    if (this.thought.el.open) this.activity.follow();
+  }
+
+  private endThought() {
+    this.thought?.el.classList.remove("live");
+    this.thought = null;
   }
 
   /** Re-render the streaming message at most once per frame. */
@@ -279,37 +638,71 @@ export class KiroPane {
 
   private toolCall(u: any) {
     this.agentMsg = null; // text after a tool call starts a new message block
+    this.userMsg = null;
+    this.endThought();
+    this.toolInfo.set(u.toolCallId, mergeToolInfo(this.toolInfo.get(u.toolCallId), u));
     const status: string = u.status ?? "pending";
-    const row = el("div", "tool");
+    // "Tool name >" in the activity panel. The body (input, change, output) is built when opened.
+    const { entry: row, head, body } = activityEntry("tool", u.title ?? "Tool call");
     row.dataset.status = status;
-    row.append(el("span", "tool-status", TOOL_STATUS[status] ?? "○"), el("span", "tool-title", u.title ?? "Tool call"));
+    head.prepend(el("span", "tool-status", TOOL_STATUS[status] ?? "○"));
+    row.addEventListener("toggle", () => {
+      if (row.open) this.renderToolBody(u.toolCallId);
+      else body.replaceChildren();
+    });
     this.tools.set(u.toolCallId, row);
-    this.log.append(row);
-    this.scrollToEnd();
+    this.activity.add(row);
+    if (status === "completed") this.recordFileChange(u.toolCallId); // e.g. replayed when resuming
+  }
+
+  /** A finished tool call that changed a file goes into the info panel's changed-files list. */
+  private recordFileChange(id: string) {
+    const info = this.toolInfo.get(id);
+    if (!info || this.recordedChanges.has(id)) return;
+    const change = fileChange(info);
+    if (!change) return;
+    this.recordedChanges.add(id);
+    this.state.addFileChange(change, id);
+  }
+
+  /** Open a tool call's entry in the activity panel and bring it into view. */
+  private revealTool(id: string) {
+    const row = this.tools.get(id);
+    if (!row) return;
+    row.open = true;
+    row.scrollIntoView({ block: "nearest" });
+    row.classList.add("flash");
+    window.setTimeout(() => row.classList.remove("flash"), 900);
+  }
+
+  private renderToolBody(id: string) {
+    const row = this.tools.get(id);
+    const info = this.toolInfo.get(id);
+    if (row?.open && info) row.querySelector(".act-body")!.replaceChildren(renderToolCall(info));
   }
 
   private toolUpdate(u: any) {
     const row = this.tools.get(u.toolCallId);
     if (!row) return this.toolCall(u);
+    this.toolInfo.set(u.toolCallId, mergeToolInfo(this.toolInfo.get(u.toolCallId), u));
     if (u.status) {
       row.dataset.status = u.status;
       row.querySelector(".tool-status")!.textContent = TOOL_STATUS[u.status] ?? "○";
     }
-    if (u.title) row.querySelector(".tool-title")!.textContent = u.title;
+    if (u.title) row.querySelector(".act-title")!.textContent = u.title;
+    if (u.status === "completed") this.recordFileChange(u.toolCallId);
+    this.renderToolBody(u.toolCallId); // keep an open tool line live as output arrives
   }
 
   private sessionInfo(u: any) {
     const k = u._meta?.kiro;
     if (u.title && (k?.kind === "focus_update" || !k?.kind)) this.events.onTitle?.(u.title);
-    if (typeof k?.contextUsage?.usagePercentage === "number") {
-      this.contextPct = k.contextUsage.usagePercentage;
-      this.status();
-    }
+    if (typeof k?.contextUsage?.usagePercentage === "number") this.state.setContext(k.contextUsage.usagePercentage, k.breakdown);
     if (k?.kind === "turn_completion") {
       const credits = k.promptTurnSummaries?.[0]?.usage;
-      const secs = typeof k.elapsedTime === "number" ? `${(k.elapsedTime / 1000).toFixed(1)}s` : null;
-      const parts = [typeof credits === "number" ? `Credits: ${credits.toFixed(2)}` : null, secs && `Time: ${secs}`].filter(Boolean);
-      if (parts.length) this.log.append(el("div", "turn-meta", `▸ ${parts.join(" · ")}`));
+      const secs = typeof k.elapsedTime === "number" ? k.elapsedTime / 1000 : null;
+      this.activity.turnDone(typeof credits === "number" ? credits : null, secs);
+      this.refreshUsage();
       this.scrollToEnd();
     }
   }
@@ -322,44 +715,85 @@ export class KiroPane {
     throw new AcpError({ code: -32601, message: `keerow-terminal doesn't support ${method}` });
   }
 
-  /** Shows an approval card. Never answers on its own: only a click (or cancelling the turn) resolves it. */
+  /**
+   * Shows an approval card. Never answers on its own: only a click (or cancelling the turn) resolves it.
+   * Kiro's request only names the tool, so the card adds the command, paths and diff Kiro sent earlier.
+   */
   private askPermission(params: any): Promise<string | null> {
     const options: PermissionOption[] = params.options ?? [];
-    const card = el("div", "perm");
-    card.append(el("div", "perm-title", params.toolCall?.title ?? "Kiro wants to run a tool"));
-    const buttons = el("div", "perm-options");
-    card.append(buttons);
+    const id = params.toolCall?.toolCallId;
+    const info = mergeToolInfo(id ? this.toolInfo.get(id) : undefined, params.toolCall ?? {});
+    return this.card(
+      "perm",
+      info.title ?? "Kiro wants to run a tool",
+      options.map((o) => ({ label: o.name, value: o.optionId, tone: o.kind.startsWith("reject") ? "reject" : "allow" })),
+      (fn) => (this.pendingPermission = fn ? () => fn(null) : null),
+      renderToolDetails(info),
+    );
+  }
+
+  /** Inline picker for slash commands. Esc dismisses it. */
+  private choose<T>(title: string, choices: Choice<T>[]): Promise<T | null> {
+    return this.card(
+      "choice",
+      title,
+      choices.map((c) => ({ label: c.label, detail: c.detail, value: c.value, current: c.current })),
+      (fn) => (this.pendingChoice = fn ? () => fn(null) : null),
+    );
+  }
+
+  /**
+   * Card with numbered options; resolves with the picked value or null.
+   * `register` receives a canceller (or null once the card is answered).
+   */
+  private card<T>(
+    kind: "perm" | "choice",
+    title: string,
+    options: { label: string; detail?: string; value: T; tone?: string; current?: boolean }[],
+    register: (cancel: ((v: null) => void) | null) => void,
+    details?: HTMLElement,
+  ): Promise<T | null> {
+    const card = el("div", kind);
+    card.append(el("div", `${kind}-title`, title));
+    if (details) card.append(details);
+    const list = el("div", `${kind}-options`);
+    card.append(list);
     this.log.append(card);
     this.scrollToEnd(true);
 
     return new Promise((resolve) => {
-      const done = (optionId: string | null, label: string) => {
-        this.pendingPermission = null;
-        buttons.replaceChildren(el("span", "perm-answer", label));
+      let answered = false;
+      const done = (value: T | null, label: string) => {
+        if (answered) return;
+        answered = true;
+        register(null);
+        list.replaceChildren(el("span", "card-answer", label));
         card.classList.add("answered");
         this.input.focus();
-        resolve(optionId);
+        resolve(value);
       };
-      this.pendingPermission = (id) => done(id, "Cancelled");
+      register(() => done(null, "Cancelled"));
       options.forEach((opt, i) => {
-        const b = el("button", `perm-btn ${opt.kind.startsWith("reject") ? "reject" : "allow"}`);
-        b.append(el("kbd", "", String(i + 1)), ` ${opt.name}`);
-        b.addEventListener("click", () => done(opt.optionId, opt.name));
-        buttons.append(b);
+        const b = el("button", `card-btn ${opt.tone ?? ""}${opt.current ? " current" : ""}`);
+        b.append(el("kbd", "", i < 9 ? String(i + 1) : " "), ` ${opt.label}`);
+        if (opt.detail) b.append(el("span", "card-detail", opt.detail));
+        b.addEventListener("click", () => done(opt.value, opt.label));
+        list.append(b);
       });
-      // Number keys pick an option while the card is waiting.
-      const onKey = (e: KeyboardEvent) => {
-        if (!this.pendingPermission) return card.removeEventListener("keydown", onKey);
+      // Number keys pick an option while the card has focus; Esc cancels a picker.
+      card.tabIndex = -1;
+      card.addEventListener("keydown", (e) => {
+        if (answered) return;
         const opt = options[Number(e.key) - 1];
         if (opt) {
           e.preventDefault();
-          card.removeEventListener("keydown", onKey);
-          done(opt.optionId, opt.name);
+          done(opt.value, opt.label);
+        } else if (e.key === "Escape" && kind === "choice") {
+          e.preventDefault();
+          done(null, "Cancelled");
         }
-      };
-      card.tabIndex = -1;
-      card.addEventListener("keydown", onKey);
-      (buttons.firstElementChild as HTMLElement | null)?.focus();
+      });
+      ((list.querySelector(".current") ?? list.firstElementChild) as HTMLElement | null)?.focus();
     });
   }
 
@@ -367,6 +801,19 @@ export class KiroPane {
 
   private notice(text: string, kind: "info" | "error" = "info") {
     this.log.append(el("div", `notice ${kind}`, text));
+    this.scrollToEnd(true);
+  }
+
+  private table(title: string, rows: [string, string][]) {
+    const box = el("div", "kiro-table");
+    box.append(el("div", "kiro-table-title", title));
+    for (const [k, v] of rows) {
+      const row = el("div", "kiro-table-row");
+      row.append(el("span", "kt-key", k), el("span", "kt-value", v));
+      box.append(row);
+    }
+    if (!rows.length) box.append(el("div", "kiro-table-row", "Nothing to show."));
+    this.log.append(box);
     this.scrollToEnd(true);
   }
 
@@ -382,7 +829,11 @@ export class KiroPane {
 
   dispose() {
     this.quitting = true;
-    this.pendingPermission?.(null);
+    this.pendingPermission?.();
+    this.pendingChoice?.();
+    this.hud.dispose();
+    this.info.dispose();
+    this.promptObserver?.disconnect();
     this.client.stop();
     this.root.remove();
   }

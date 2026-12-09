@@ -47,6 +47,9 @@
   "layout": {
     "mascot": { "position": "top-center", "dotSize": 4 },
     "welcome": { "show": true, "text": "This is **keerow-terminal**.\nAn unofficial, for-fun terminal for ==Kiro CLI==." },
+    "hud": { "position": "above-input", "items": ["mode", "model", "effort", "policy", "context"] },
+    "activity": { "position": "right", "width": "20%" },
+    "info": { "position": "left", "width": "15%", "weather": true },
     "statusBar": { "position": "bottom" },
     "padding": 16
   }

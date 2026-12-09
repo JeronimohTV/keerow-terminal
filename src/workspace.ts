@@ -118,34 +118,51 @@ export class Workspace {
     return host;
   }
 
-  private kiroPane(leaf: Leaf): Pane {
-    return new KiroPane(this.host(leaf), this.theme, {
-      onStatus: (text, running) => {
-        leaf.shell = text;
-        leaf.running = running;
-        this.refresh(leaf);
+  private kiroPane(leaf: Leaf, cwd?: string): Pane {
+    return new KiroPane(
+      this.host(leaf),
+      this.theme,
+      {
+        onStatus: (text, running) => {
+          leaf.shell = text;
+          leaf.running = running;
+          this.refresh(leaf);
+        },
+        onTitle: (title) => {
+          leaf.title = title;
+          this.refresh(leaf);
+        },
+        onFocus: () => this.setActive(leaf),
+        onQuit: (reason) => this.kiroToShell(leaf, reason),
       },
-      onTitle: (title) => {
-        leaf.title = title;
-        this.refresh(leaf);
-      },
-      onFocus: () => this.setActive(leaf),
-      onQuit: (reason) => this.kiroToShell(leaf, reason),
-    });
+      cwd,
+    );
   }
 
-  /** Quitting Kiro keeps the window: the pane becomes a shell in the same place. */
+  /** Quitting Kiro keeps the window: the pane becomes a shell in the same place and folder. */
   private kiroToShell(leaf: Leaf, reason: string | null) {
     if (leaf.closed) return;
+    const cwd = (leaf.pane as KiroPane).workingDir || undefined;
     leaf.pane.dispose();
     leaf.profile = this.defaultShell;
     leaf.title = null;
     leaf.running = false;
-    leaf.pane = this.shellPane(leaf, leaf.profile, reason ? `[${reason}]` : undefined);
+    leaf.pane = this.shellPane(leaf, leaf.profile, reason ? `[${reason}]` : undefined, cwd);
     this.openLeaf(leaf, leaf.tab === this.current && leaf.tab.active === leaf);
   }
 
-  private shellPane(leaf: Leaf, profile: string, intro?: string): Pane {
+  /** Typing `kiro-cli` in a shell turns that pane into Kiro, working in the shell's folder. */
+  private shellToKiro(leaf: Leaf, cwd: string) {
+    if (leaf.closed) return;
+    leaf.pane.dispose();
+    leaf.profile = KIRO_PROFILE.id;
+    leaf.title = null;
+    leaf.running = false;
+    leaf.pane = this.kiroPane(leaf, cwd);
+    this.openLeaf(leaf, leaf.tab === this.current && leaf.tab.active === leaf);
+  }
+
+  private shellPane(leaf: Leaf, profile: string, intro?: string, cwd?: string): Pane {
     return new ShellPane(
       this.host(leaf),
       this.theme,
@@ -162,8 +179,10 @@ export class Workspace {
           this.refresh(leaf);
         },
         onFocus: () => this.setActive(leaf),
+        onOpenKiro: (dir) => this.shellToKiro(leaf, dir),
       },
       intro,
+      cwd,
     );
   }
 

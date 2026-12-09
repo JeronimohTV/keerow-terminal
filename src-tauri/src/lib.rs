@@ -1,5 +1,7 @@
 mod acp;
 mod clipboard;
+mod dirs;
+mod links;
 mod pty;
 
 use tauri::{Manager, RunEvent};
@@ -7,6 +9,7 @@ use tauri::{Manager, RunEvent};
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .manage(pty::Ptys::default())
         .manage(acp::Agents::default())
         .invoke_handler(tauri::generate_handler![
@@ -20,6 +23,9 @@ pub fn run() {
             acp::acp_send,
             acp::acp_stop,
             acp::acp_reset,
+            dirs::resolve_dir,
+            dirs::list_dirs,
+            links::open_url,
             clipboard::clipboard_read,
             clipboard::clipboard_write,
         ])

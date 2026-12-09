@@ -69,8 +69,9 @@ body {
   position: relative;
   flex: 1;
   min-height: 0;
-  /* No right margin: scrollbars sit flush with the window edge, like Windows Terminal. */
-  margin: 0 0 var(--pad) var(--pad);
+  /* No side margins: scrollbars sit flush with the window edge, like Windows Terminal.
+     Each pane adds its own left gutter, so a Kiro pane's info panel can reach the edge. */
+  margin: 0 0 var(--pad) 0;
 }
 .tab-content { position: absolute; inset: 0; display: none; }
 .tab-content.shown { display: flex; }
@@ -86,7 +87,8 @@ body {
 
 .leaf { position: relative; display: flex; min-width: 0; min-height: 0; user-select: text; }
 /* The fit addon sizes rows and columns to .term-host, which has no padding. */
-.term-host { position: relative; flex: 1; min-width: 0; min-height: 0; }
+.term-host { position: relative; flex: 1; min-width: 0; min-height: 0; margin-left: var(--pad); }
+.term-host:has(> .kiro) { margin-left: 0; } /* a Kiro pane handles its own gutter */
 .term-host .xterm { height: 100%; }
 .term-host .xterm-viewport { background: transparent !important; }
 /* Show which pane has focus, only when there's more than one. */
@@ -103,13 +105,122 @@ body {
 /* Pinned to its box so the log scrolls inside it instead of growing past the window.
    will-change gives it its own transparent compositing layer, which makes Chromium use
    grayscale smoothing: white text then gets the same clean edges as coloured text. */
-.kiro { position: absolute; inset: 0; display: flex; flex-direction: column; will-change: transform; }
-.kiro-log, .kiro-input { will-change: transform; }
+.kiro { position: absolute; inset: 0; display: flex; will-change: transform; }
+.kiro-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.kiro-body { flex: 1; min-height: 0; display: flex; }
+.kiro-body > .kiro-log { flex: 1; min-width: 0; }
+.kiro-log, .kiro-input, .side-list { will-change: transform; }
+
+/* Activity panel: beside the log, ending where the full-width HUD and prompt start. */
+.kiro-side { flex: 0 0 var(--side-w); width: var(--side-w); min-width: 0; display: flex; flex-direction: column; border-left: 1px solid var(--c-border); }
+.kiro-side[data-position="left"] { order: -1; border-left: 0; border-right: 1px solid var(--c-border); }
+.side-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px var(--pad) 8px 12px; /* right padding keeps text off the edge-flush scrollbar */
+  line-height: 1.5;
+  user-select: text;
+  scrollbar-width: thin;
+  scrollbar-color: var(--c-border) transparent;
+}
+.side-empty, .side-session, .side-usage, .side-turn-meta { font-family: var(--font-secondary); font-style: var(--font-secondary-style); font-size: var(--font-secondary-size); color: var(--c-text-muted); }
+.side-turn-meta { margin: 6px 0 0; overflow-wrap: anywhere; text-align: right; }
+.side-divider { margin: 8px 0 10px; border: 0; border-top: 1px solid var(--c-border); }
+.side-session, .side-usage { flex: none; padding: 6px var(--pad) 6px 12px; overflow-wrap: anywhere; text-align: right; user-select: text; }
+.side-session { font-style: normal; }
+.side-usage { font-style: normal; color: var(--c-callout); }
+
+/* Info panel: clock and weather on top, then the working folder and its subfolders. */
+.kiro-info { flex: 0 0 var(--info-w); width: var(--info-w); min-width: 0; display: flex; flex-direction: column; border-right: 1px solid var(--c-border); overflow: hidden; }
+.kiro-info[data-position="right"] { order: 1; border-right: 0; border-left: 1px solid var(--c-border); }
+.kiro-info section { padding: 12px 12px 10px var(--pad); }
+.info-clock { flex: none; display: flex; flex-direction: column; align-items: center; gap: 2px; text-align: center; border-bottom: 1px solid var(--c-border); }
+.kiro-info .info-clock { padding: 16px 12px 14px; }
+.info-weather-box { flex: none; border-bottom: 1px solid var(--c-border); }
+.kiro-info .info-weather-box { padding-top: 14px; padding-bottom: 14px; }
+.info-time { font-size: clamp(22px, 2.6vw, 34px); line-height: 1.1; color: var(--c-accent-soft); font-variant-numeric: tabular-nums; }
+.info-date, .info-muted, .info-label { font-family: var(--font-secondary); font-style: var(--font-secondary-style); font-size: var(--font-secondary-size); color: var(--c-text-muted); overflow-wrap: anywhere; }
+.info-weather { display: flex; flex-direction: column; gap: 1px; }
+.info-weather-now { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 8px; }
+.info-weather-icon { color: var(--c-callout); font-size: 18px; }
+.info-weather-temp { color: var(--c-text); font-size: 18px; }
+.info-weather-label { color: var(--c-text); font-size: 13px; }
+.info-folder { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 4px; }
+.kiro-info .info-folder { padding-right: 0; } /* the list's scrollbar sits on the panel's edge */
+.info-folder-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding-right: 12px; }
+.info-browse { padding: 0; border: 0; background: none; font: inherit; font-size: 12px; color: var(--c-accent-soft); cursor: default; }
+.info-browse:hover { text-decoration: underline; }
+.info-path { padding-right: 12px; font-size: 12px; color: var(--c-text); overflow-wrap: anywhere; user-select: text; }
+.info-dirs {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 4px 12px 4px 0;
+  scrollbar-width: thin;
+  scrollbar-color: var(--c-border) transparent;
+  will-change: transform;
+}
+/* Each folder sits in its own small box. */
+.info-dir {
+  flex: none;
+  padding: 1px 6px;
+  border: 1px solid color-mix(in srgb, var(--c-success) 30%, transparent);
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--c-success) 5%, transparent);
+  font: inherit;
+  font-size: 11px;
+  color: var(--c-success);
+  text-align: left;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  cursor: default;
+}
+.info-dir:hover { border-color: color-mix(in srgb, var(--c-success) 70%, transparent); background: color-mix(in srgb, var(--c-success) 12%, transparent); }
+/* The folder list keeps some room however much is stacked below it; it scrolls past that. */
+.info-folder { min-height: 96px; }
+
+/* Files Kiro changed this session, below the folder list. Newest first; scrolls when long. */
+.info-changed { flex: none; max-height: 30%; display: flex; flex-direction: column; gap: 4px; border-top: 1px solid var(--c-border); }
+.kiro-info .info-changed { padding-right: 0; }
+.info-changed-list { min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 3px; padding-right: 12px; scrollbar-width: thin; scrollbar-color: var(--c-border) transparent; will-change: transform; }
+.info-file { flex: none; display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 6px; padding: 1px 0; border: 0; background: none; font: inherit; font-size: 11px; color: var(--c-text); text-align: left; cursor: default; }
+.info-file:hover .info-file-name { text-decoration: underline; }
+.info-file-name { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.info-file[data-change="created"] .info-file-name { color: var(--c-success); }
+.info-file[data-change="deleted"] .info-file-name { color: var(--c-error); text-decoration: line-through; }
+.info-file-counts { grid-column: 2; grid-row: 1; display: flex; gap: 4px; color: var(--c-text-muted); }
+.info-file-counts .add { color: var(--c-success); }
+.info-file-counts .del { color: var(--c-error); }
+.info-file-dir { grid-column: 1 / -1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 10px; color: var(--c-text-muted); }
+/* A tool entry opened from the changed-files list flashes briefly. */
+.act.flash > .act-head { animation: flash 0.9s ease-out; }
+@keyframes flash { from { background: color-mix(in srgb, var(--c-accent) 35%, transparent); } }
+
+/* MCP servers and skills: the panel's bottom section, as tall as the prompt area so its divider
+   continues the HUD's top divider. Scrolls when there's more than fits. */
+.info-loaded { flex: none; height: var(--prompt-h, auto); overflow-y: auto; display: flex; flex-direction: column; gap: 1px; border-top: 1px solid var(--c-border); scrollbar-width: thin; scrollbar-color: var(--c-border) transparent; }
+.kiro-info .info-loaded { padding-top: 6px; padding-bottom: 6px; }
+.info-loaded[hidden] { display: none; }
+.info-loaded .info-label:not(:first-child) { margin-top: 8px; }
+.info-item { display: flex; align-items: baseline; gap: 6px; min-width: 0; font-size: 11px; color: var(--c-text); }
+.info-item-name { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.info-item-meta { flex: none; margin-left: auto; color: var(--c-text-muted); }
+.info-dot { flex: none; color: var(--c-text-muted); }
+.info-item[data-status="connected"] .info-dot { color: var(--c-success); }
+.info-item[data-status="connecting"] .info-dot, .info-item[data-status="loading"] .info-dot { color: var(--c-callout); animation: pulse 1s ease-in-out infinite; }
+.info-item[data-status="failed"] .info-dot, .info-item[data-status="error"] .info-dot { color: var(--c-error); }
+.info-item.skill .info-dot { color: var(--c-accent-soft); }
+.side-usage { padding-bottom: 8px; border-top: 1px solid var(--c-border); }
 .kiro-log {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 0 var(--pad) 12px 4px; /* right padding keeps text off the edge-flush scrollbar */
+  padding: 0 var(--pad) 12px; /* same space both sides; the right side also keeps text off the edge-flush scrollbar */
   line-height: 1.55;
   user-select: text;
   scrollbar-width: thin;
@@ -133,6 +244,8 @@ body {
 .kh-title { color: var(--c-text); font-weight: 700; }
 .kiro-header kbd, .msg kbd { font: inherit; color: var(--c-accent-soft); white-space: pre; }
 .md-link { color: var(--c-accent-soft); text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--c-accent-soft) 40%, transparent); }
+a.md-link { cursor: pointer; }
+a.md-link:hover { text-decoration-color: currentColor; }
 
 .msg { margin: 12px 0; overflow-wrap: anywhere; }
 .msg.user { color: var(--c-accent-soft); white-space: pre-wrap; }
@@ -149,13 +262,20 @@ body {
 .md blockquote { padding-left: 10px; border-left: 2px solid var(--c-border); color: var(--c-text-muted); }
 .md hr { border: 0; border-top: 1px solid var(--c-border); margin: 12px 0; }
 
-.thought { margin: 8px 0; color: var(--c-text-muted); font-style: italic; }
-.thought summary { cursor: default; font-style: normal; font-size: 12px; list-style: none; }
-.thought summary::before { content: "▸ "; }
-.thought[open] summary::before { content: "▾ "; }
-.thought-body { padding-left: 14px; white-space: pre-wrap; font-size: 13px; }
+/* Reasoning and tool calls: collapsed "Name >" entries in the activity panel (or the log, if it's hidden). */
+.act { margin: 3px 0; font-size: 13px; }
+.act-head { display: flex; gap: 6px; min-width: 0; cursor: default; list-style: none; }
+.act-head::-webkit-details-marker { display: none; }
+.act-title { min-width: 0; overflow-wrap: anywhere; }
+.act-chevron { flex: none; display: inline-block; color: var(--c-text-muted); transition: transform 0.12s; }
+.act[open] > .act-head .act-chevron { transform: rotate(90deg); }
+.act-head:hover .act-chevron { color: var(--c-text); }
+.act.thought { color: var(--c-text-muted); }
+.act.thought.live .act-title { animation: pulse 1s ease-in-out infinite; }
+.thought-body { padding: 4px 0 6px 14px; white-space: pre-wrap; overflow-wrap: anywhere; font-style: italic; font-size: 12px; color: var(--c-text-muted); }
+.act.tool { color: var(--c-tool-call); }
+.act-body .tool-expanded { margin: 4px 0 8px 14px; }
 
-.tool { display: flex; gap: 8px; margin: 4px 0; color: var(--c-tool-call); font-size: 13px; }
 .tool[data-status="in_progress"] .tool-status { animation: pulse 1s ease-in-out infinite; }
 .tool[data-status="completed"] .tool-status { color: var(--c-success); }
 .tool[data-status="failed"], .tool[data-status="failed"] .tool-status { color: var(--c-error); }
@@ -164,18 +284,109 @@ body {
 .perm { margin: 10px 0; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--c-callout) 50%, transparent); border-radius: 6px; outline: none; }
 .perm-title { margin-bottom: 8px; color: var(--c-callout); }
 .perm-options { display: flex; flex-wrap: wrap; gap: 8px; }
-.perm-btn { padding: 4px 10px; border: 1px solid var(--c-border); border-radius: 4px; background: var(--c-surface); color: var(--c-text); font: inherit; font-size: 13px; }
-.perm-btn kbd { font: inherit; color: var(--c-text-muted); }
-.perm-btn.allow:hover, .perm-btn.allow:focus-visible { border-color: var(--c-success); outline: none; }
-.perm-btn.reject:hover, .perm-btn.reject:focus-visible { border-color: var(--c-error); outline: none; }
-.perm.answered { border-color: var(--c-border); }
-.perm-answer { color: var(--c-text-muted); font-size: 13px; }
+.perm.answered, .choice.answered { border-color: var(--c-border); }
+
+/* What a tool call will do, shown on its approval card. */
+.tool-details { display: flex; flex-direction: column; gap: 4px; margin: -2px 0 10px; font-size: 13px; }
+.td-kind { color: var(--c-text-muted); font-size: 12px; }
+.td-path { color: var(--c-text); overflow-wrap: anywhere; }
+.td-command, .td-diff, .td-json, .td-output {
+  margin: 2px 0 0;
+  padding: 8px 10px;
+  max-height: 260px;
+  overflow: auto;
+  border: 1px solid var(--c-border);
+  border-radius: 4px;
+  background: var(--c-surface);
+  font: inherit;
+  font-size: 12px;
+  white-space: pre;
+  user-select: text;
+}
+.td-command { color: var(--c-callout); white-space: pre-wrap; overflow-wrap: anywhere; }
+.td-output { color: var(--c-text-muted); white-space: pre-wrap; overflow-wrap: anywhere; }
+/* The same details, opened from a tool entry. */
+.tool-expanded { color: var(--c-text); }
+.td-line { display: block; }
+.td-line.add { color: var(--c-success); background: color-mix(in srgb, var(--c-success) 8%, transparent); }
+.td-line.del { color: var(--c-error); background: color-mix(in srgb, var(--c-error) 8%, transparent); }
+.td-line.ctx { color: var(--c-text-muted); }
+.td-line.skip { color: var(--c-text-muted); font-style: italic; }
+.td-more summary { color: var(--c-text-muted); font-size: 12px; cursor: default; }
+.td-json { color: var(--c-text-muted); }
+.perm.answered .tool-details { opacity: 0.6; }
+
+/* Picker cards from slash commands (/model, /effort, /sessions, ...): one option per row. */
+.choice { margin: 10px 0; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--c-accent) 50%, transparent); border-radius: 6px; outline: none; }
+.choice-title { margin-bottom: 8px; color: var(--c-accent-soft); }
+.choice-options { display: flex; flex-direction: column; gap: 4px; max-height: 40vh; overflow-y: auto; }
+
+.card-btn { display: flex; align-items: baseline; gap: 6px; padding: 4px 10px; border: 1px solid var(--c-border); border-radius: 4px; background: var(--c-surface); color: var(--c-text); font: inherit; font-size: 13px; text-align: left; }
+.card-btn kbd { font: inherit; color: var(--c-text-muted); }
+.card-btn.current { border-color: var(--c-accent); }
+.card-btn.current::after { content: "current"; margin-left: auto; padding-left: 12px; color: var(--c-accent-soft); font-size: 11px; }
+.card-detail { color: var(--c-text-muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.card-btn:hover, .card-btn:focus-visible { border-color: var(--c-accent-soft); outline: none; }
+.card-btn.allow:hover, .card-btn.allow:focus-visible { border-color: var(--c-success); }
+.card-btn.reject:hover, .card-btn.reject:focus-visible { border-color: var(--c-error); }
+.card-answer { color: var(--c-text-muted); font-size: 13px; }
+
+/* Info tables (/context, /tools, /help, ...). */
+.kiro-table { margin: 10px 0; padding: 8px 12px; border: 1px solid var(--c-border); border-radius: 6px; font-size: 13px; }
+.kiro-table-title { margin-bottom: 6px; color: var(--c-accent-soft); }
+.kiro-table-row { display: flex; gap: 16px; padding: 1px 0; }
+.kt-key { flex: none; min-width: 160px; color: var(--c-text); }
+.kt-value { color: var(--c-text-muted); overflow-wrap: anywhere; }
+.msg.user.cmd { color: var(--c-text-muted); }
+
+/* ── Kiro HUD: model, effort, policy, context. Placement comes from theme layout.hud. ── */
+.kiro-hud {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  padding: 6px var(--pad);
+  border-top: 1px solid var(--c-border);
+  font-family: var(--font-secondary);
+  font-style: var(--font-secondary-style);
+  font-size: var(--font-secondary-size);
+}
+.kiro-hud[data-position="top"] { border-top: 0; border-bottom: 1px solid var(--c-border); }
+.hud-item { padding: 0; border: 0; background: none; font: inherit; color: var(--c-accent-soft); cursor: default; }
+.hud-item:hover { text-decoration: underline; }
+.hud-item.warn { color: var(--c-callout); }
+.hud-sep { color: var(--c-text-muted); }
+
+/* ── Slash command menu (above the input) ── */
+.kiro-input-row { position: relative; }
+.slash-menu {
+  position: absolute;
+  left: 0;
+  right: var(--pad);
+  bottom: 100%;
+  z-index: 5;
+  max-height: 260px;
+  overflow-y: auto;
+  padding: 4px;
+  background: var(--c-surface);
+  border: 1px solid var(--c-border);
+  border-radius: 6px;
+  box-shadow: 0 -8px 24px rgb(0 0 0 / 0.45);
+  font-size: 13px;
+}
+.slash-menu[hidden] { display: none; }
+.slash-item { display: flex; gap: 10px; align-items: baseline; padding: 3px 8px; border-radius: 4px; white-space: nowrap; }
+.slash-item.selected { background: var(--c-border); }
+.slash-name { color: var(--c-accent-soft); }
+.slash-args { color: var(--c-text-muted); font-size: 12px; }
+.slash-desc { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--c-text-muted); }
+.slash-tag { color: var(--c-tool-call); font-size: 11px; }
+.slash-item.unavailable .slash-name, .slash-item.unavailable .slash-desc { opacity: 0.45; }
 
 .turn-meta { margin: 6px 0 14px; color: var(--c-text-muted); font-family: var(--font-secondary); font-style: var(--font-secondary-style); font-size: var(--font-secondary-size); }
 .notice { margin: 8px 0; color: var(--c-text-muted); font-size: 13px; }
 .notice.error { color: var(--c-error); }
 
-.kiro-input-row { display: flex; gap: 8px; padding: 10px var(--pad) 2px 4px; border-top: 1px solid var(--c-border); }
+.kiro-input-row { display: flex; gap: 8px; padding: 10px var(--pad) 2px; border-top: 1px solid var(--c-border); }
 .kiro-prompt { color: var(--c-accent); line-height: 1.5; }
 .kiro-input {
   flex: 1;

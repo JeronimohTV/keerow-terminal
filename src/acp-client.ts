@@ -34,7 +34,7 @@ export class AcpClient {
   constructor(private handlers: AcpHandlers) {}
 
   /** Starts kiro-cli acp. Returns the working directory the agent runs in. */
-  async start(engine?: "v2" | "v3"): Promise<{ cwd: string }> {
+  async start(engine?: "v2" | "v3", cwd?: string): Promise<{ cwd: string }> {
     const onMessage = new Channel<string>();
     onMessage.onmessage = (line) => this.receive(line);
     const onExit = new Channel<number>();
@@ -44,9 +44,10 @@ export class AcpClient {
       this.pending.clear();
       this.handlers.onExit?.(code);
     };
-    const { id, cwd } = await invoke<{ id: number; cwd: string }>("acp_start", { engine, onMessage, onExit });
+    const started = await invoke<{ id: number; cwd: string }>("acp_start", { engine, cwd, onMessage, onExit });
+    const id = started.id;
     this.agentId = id;
-    return { cwd };
+    return { cwd: started.cwd };
   }
 
   get running() {

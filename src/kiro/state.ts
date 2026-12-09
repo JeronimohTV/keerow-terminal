@@ -1,0 +1,171 @@
+/**
+ * Live view of a Kiro session's settings, fed by ACP messages.
+ * UI pieces (the HUD, pickers) read from here and subscribe to changes,
+ * so they don't care where in the layout they're mounted.
+ */
+
+export interface SelectOption {
+  value: string;
+  name: string;
+  description?: string;
+  /** Kiro's extra model info: credit multiplier and effort support. */
+  meta?: { rateMultiplier?: number; hasEffort?: boolean };
+}
+
+export interface ConfigOption {
+  id: string;
+  name: string;
+  currentValue: string;
+  options: SelectOption[];
+}
+
+export interface ContextBreakdownRow {
+  label: string;
+  tokens: number;
+  percent: number;
+}
+
+/** Presets that change how much Kiro does without asking, strongest first. */
+export const POLICY_PRESETS: Record<string, string> = {
+  "allow-all": "Allow all",
+  "approve-for-me": "Approve for me",
+};
+
+export class KiroState {
+  /** The folder this Kiro session works in. */
+  cwd = "";
+  config = new Map<string, ConfigOption>();
+  /** Permission presets that currently apply (e.g. "approve-for-me"). */
+  presets: string[] = [];
+  contextPct: number | null = null;
+  contextBreakdown: ContextBreakdownRow[] = [];
+  tools: { tag: string; description: string; source: string }[] = [];
+  mcpServers: { name: string; status: string; toolCount: number }[] = [];
+  /** Skills Kiro can load in this session (from its progressive-context catalogue). */
+  skills: { name: string; description: string; scope: string }[] = [];
+  /** Files Kiro changed this session, newest last. Counts add up across edits to the same file. */
+  changedFiles = new Map<string, { path: string; change: string; added: number; removed: number; toolCallId: string }>();
+  private listeners = new Set<() => void>();
+
+  subscribe(fn: () => void) {
+    this.listeners.add(fn);
+    fn();
+    return () => this.listeners.delete(fn);
+  }
+
+  changed() {
+    for (const fn of this.listeners) fn();
+  }
+
+  reset() {
+    this.config.clear();
+    this.presets = [];
+    this.contextPct = null;
+    this.contextBreakdown = [];
+    this.changedFiles.clear();
+    this.changed();
+  }
+
+  /** Record a finished tool call's file change. A file created then edited stays "created". */
+  addFileChange(c: { path: string; change: string; added: number; removed: number }, toolCallId: string) {
+    const key = c.path.toLowerCase();
+    const prev = this.changedFiles.get(key);
+    this.changedFiles.delete(key); // re-insert so the most recent change sorts last
+    this.changedFiles.set(key, {
+      path: c.path,
+      change: prev?.change === "created" && c.change === "edited" ? "created" : c.change,
+      added: (prev?.added ?? 0) + c.added,
+      removed: (prev?.removed ?? 0) + c.removed,
+      toolCallId,
+    });
+    this.changed();
+  }
+
+  // ── Readers ──
+
+  get(id: string) {
+    return this.config.get(id);
+  }
+
+  label(id: string): string | null {
+    const opt = this.config.get(id);
+    if (!opt) return null;
+    return opt.options.find((o) => o.value === opt.currentValue)?.name ?? opt.currentValue;
+  }
+
+  get model() {
+    return this.config.get("model")?.currentValue ?? null;
+  }
+
+  /** null when the current model has no effort setting (e.g. "auto"). */
+  get effort() {
+    return this.label("effortLevel");
+  }
+
+  /** Kiro CLI's wording for the approval policy: "approve for me", "allow all" or "ask for approval". */
+  get approvalPolicy(): string {
+    const preset = Object.keys(POLICY_PRESETS).find((p) => this.presets.includes(p));
+    return preset ? POLICY_PRESETS[preset].toLowerCase() : "ask for approval";
+  }
+
+  /** e.g. "Autopilot · Approve for me" or "Supervised · Ask". */
+  get policy(): string | null {
+    const autopilot = this.label("autopilot");
+    const preset = Object.keys(POLICY_PRESETS).find((p) => this.presets.includes(p));
+    const approvals = preset ? POLICY_PRESETS[preset] : "Ask";
+    if (!autopilot && !this.presets.length && !this.config.size) return null;
+    return [autopilot, approvals].filter(Boolean).join(" · ");
+  }
+
+  /** True when Kiro may act without asking: worth highlighting. */
+  get policyIsPermissive() {
+    return this.config.get("autopilot")?.currentValue === "on" || this.presets.includes("allow-all");
+  }
+
+  // ── Writers (from ACP) ──
+
+  setConfigOptions(options: any[]) {
+    this.config.clear();
+    for (const o of options ?? []) {
+      if (o?.type !== "select") continue;
+      this.config.set(o.id, {
+        id: o.id,
+        name: o.name,
+        currentValue: o.currentValue,
+        options: (o.options ?? []).map((x: any) => ({
+          value: x.value,
+          name: x.name ?? x.value,
+          description: x.description,
+          meta: x._meta?.kiro,
+        })),
+      });
+    }
+    this.changed();
+  }
+
+  /** From session/new's `_meta.kiro.presetStores`: presets that apply in this workspace. */
+  setPresetStores(stores: any[]) {
+    const applied = new Set<string>();
+    for (const s of stores ?? []) for (const p of s?.read?.presets ?? []) if (p.status === "applies") applied.add(p.id);
+    this.presets = [...applied];
+    this.changed();
+  }
+
+  setContext(pct: number, breakdown?: any) {
+    this.contextPct = pct;
+    if (breakdown) {
+      const names: Record<string, string> = {
+        contextFiles: "Context files",
+        tools: "Tools",
+        memory: "Memory",
+        kiroResponses: "Kiro's responses",
+        yourPrompts: "Your prompts",
+        sessionFiles: "Session files",
+      };
+      this.contextBreakdown = Object.entries(breakdown)
+        .filter(([, v]: any) => typeof v?.tokens === "number")
+        .map(([k, v]: any) => ({ label: names[k] ?? k, tokens: v.tokens, percent: v.percent ?? 0 }));
+    }
+    this.changed();
+  }
+}

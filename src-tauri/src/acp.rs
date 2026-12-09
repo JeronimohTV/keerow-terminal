@@ -52,13 +52,14 @@ pub fn acp_start(
     app: AppHandle,
     state: State<'_, Agents>,
     engine: Option<String>,
+    cwd: Option<String>,
     on_message: Channel<String>,
     on_exit: Channel<i32>,
 ) -> Result<Started, String> {
     let exe = find_on_path("kiro-cli.exe").ok_or(
         "kiro-cli wasn't found on PATH. Install it from https://kiro.dev/cli/ and sign in with `kiro-cli login`.",
     )?;
-    let cwd = std::env::var("USERPROFILE").map_err(err)?;
+    let cwd = crate::dirs::start_dir(cwd.as_deref())?.display().to_string();
 
     let mut cmd = Command::new(exe);
     cmd.arg("acp");
