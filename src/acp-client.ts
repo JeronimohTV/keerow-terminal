@@ -26,6 +26,9 @@ export interface AcpHandlers {
   onExit?: (code: number) => void;
 }
 
+/** How long a request (other than a prompt turn) waits for Kiro's answer. */
+const REQUEST_TIMEOUT_MS = 120_000;
+
 export class AcpClient {
   private agentId: number | null = null;
   private nextId = 1;
@@ -60,12 +63,29 @@ export class AcpClient {
     return this.agentId !== null;
   }
 
-  request<T = any>(method: string, params: unknown): Promise<T> {
+  /**
+   * Send a request. It fails after `timeoutMs` without an answer, so a stuck agent can't leave
+   * the pane waiting forever; a late answer is then ignored. `session/prompt` has no limit,
+   * because a turn can legitimately run for a long time (Esc cancels it instead).
+   */
+  request<T = any>(method: string, params: unknown, timeoutMs = method === "session/prompt" ? 0 : REQUEST_TIMEOUT_MS): Promise<T> {
     const id = this.nextId++;
     return new Promise<T>((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
+      const timer =
+        timeoutMs > 0
+          ? window.setTimeout(() => {
+              if (!this.pending.delete(id)) return;
+              reject(new Error(`Kiro CLI didn't answer ${method} within ${Math.ceil(timeoutMs / 1000)} seconds.`));
+            }, timeoutMs)
+          : undefined;
+      const done = <V>(f: (v: V) => void) => (v: V) => {
+        window.clearTimeout(timer);
+        f(v);
+      };
+      this.pending.set(id, { resolve: done(resolve), reject: done(reject) });
       this.write({ jsonrpc: "2.0", id, method, params }).catch((e) => {
         this.pending.delete(id);
+        window.clearTimeout(timer);
         reject(e);
       });
     });
@@ -99,6 +119,8 @@ export class AcpClient {
     } catch {
       return; // not JSON (log noise); ignore
     }
+    // JSON-RPC messages are objects; anything else (`123`, `null`, an array) is noise too.
+    if (typeof msg !== "object" || msg === null || Array.isArray(msg)) return;
     if ("method" in msg && "id" in msg) {
       this.answer(msg.id, msg.method, msg.params);
     } else if ("method" in msg) {
