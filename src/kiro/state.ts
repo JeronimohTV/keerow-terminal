@@ -37,6 +37,8 @@ export class KiroState {
   config = new Map<string, ConfigOption>();
   /** Permission presets that currently apply (e.g. "approve-for-me"). */
   presets: string[] = [];
+  /** The presets that apply because of this workspace's own settings (the others come from the user's settings file). */
+  workspacePresets: string[] = [];
   contextPct: number | null = null;
   contextBreakdown: ContextBreakdownRow[] = [];
   tools: { tag: string; description: string; source: string }[] = [];
@@ -60,6 +62,7 @@ export class KiroState {
   reset() {
     this.config.clear();
     this.presets = [];
+    this.workspacePresets = [];
     this.contextPct = null;
     this.contextBreakdown = [];
     this.changedFiles.clear();
@@ -149,8 +152,15 @@ export class KiroState {
   /** From session/new's `_meta.kiro.presetStores`: presets that apply in this workspace. */
   setPresetStores(stores: any[]) {
     const applied = new Set<string>();
-    for (const s of stores ?? []) for (const p of s?.read?.presets ?? []) if (p.status === "applies") applied.add(p.id);
+    const workspace = new Set<string>();
+    for (const s of stores ?? [])
+      for (const p of s?.read?.presets ?? []) {
+        if (p.status !== "applies") continue;
+        applied.add(p.id);
+        if (s.scope === "workspace") workspace.add(p.id);
+      }
     this.presets = [...applied];
+    this.workspacePresets = [...workspace];
     this.changed();
   }
 
