@@ -2,6 +2,7 @@ import { blocksToDots, isBlockArt } from "./mascot";
 import { SHORTCUT_HINTS } from "./keybindings";
 import type { Theme } from "./theme";
 import ghost from "./themes/keerow-ghost.txt?raw";
+import { el } from "./dom";
 
 // Minimal markdown: **bold**, ==callout== (theme "callout" colour) and line breaks. Escapes everything else.
 function renderWelcome(text: string) {
@@ -10,13 +11,6 @@ function renderWelcome(text: string) {
     .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
     .replace(/==(.+?)==/g, '<span class="callout">$1</span>')
     .replace(/\n/g, "<br>");
-}
-
-function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?: string) {
-  const e = document.createElement(tag);
-  e.className = cls;
-  if (text !== undefined) e.textContent = text;
-  return e;
 }
 
 /** The keerow ghost, welcome text and shortcut hints. */

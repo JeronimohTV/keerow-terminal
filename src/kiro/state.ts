@@ -114,20 +114,6 @@ export class KiroState {
     return preset ? POLICY_PRESETS[preset].toLowerCase() : "ask for approval";
   }
 
-  /** e.g. "Autopilot · Approve for me" or "Supervised · Ask". */
-  get policy(): string | null {
-    const autopilot = this.label("autopilot");
-    const preset = Object.keys(POLICY_PRESETS).find((p) => this.presets.includes(p));
-    const approvals = preset ? POLICY_PRESETS[preset] : "Ask";
-    if (!autopilot && !this.presets.length && !this.config.size) return null;
-    return [autopilot, approvals].filter(Boolean).join(" · ");
-  }
-
-  /** True when Kiro may act without asking: worth highlighting. */
-  get policyIsPermissive() {
-    return this.config.get("autopilot")?.currentValue === "on" || this.presets.includes("allow-all");
-  }
-
   // ── Writers (from ACP) ──
 
   setConfigOptions(options: any[]) {

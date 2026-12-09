@@ -12,6 +12,7 @@ import { fileChange, mergeToolInfo, renderToolCall, renderToolDetails, type Tool
 import { ActivityPanel, activityEntry } from "./kiro/activity";
 import { InfoPanel } from "./kiro/info-panel";
 import type { Theme } from "./theme";
+import { el } from "./dom";
 
 export interface KiroPaneEvents {
   /** Status text for the status bar. */
@@ -49,13 +50,6 @@ const PERM_KEY_GRACE_MS = 600;
 const MAX_LOG_BLOCKS = 1000;
 const MAX_ACTIVITY_ENTRIES = 1500;
 const MAX_RESPONSES = 50;
-
-function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?: string) {
-  const e = document.createElement(tag);
-  e.className = cls;
-  if (text !== undefined) e.textContent = text;
-  return e;
-}
 
 /** A Kiro CLI session over ACP, drawn by keerow-terminal. */
 export class KiroPane {

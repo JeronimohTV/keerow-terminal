@@ -1,4 +1,5 @@
 import { lineDiff, splitLines, trimContext } from "./diff";
+import { el } from "../dom";
 
 /**
  * What Kiro has told us about one tool call. Kiro's permission request only carries the id and
@@ -40,13 +41,6 @@ const KIND_LABEL: Record<string, string> = {
 /** Input fields shown elsewhere on the card (or too noisy to list). */
 const SHOWN_FIELDS = new Set(["command", "path", "file_path", "filePath", "text", "content", "oldStr", "newStr", "old_str", "new_str", "oldText", "newText", "cwd"]);
 const MAX_PREVIEW_LINES = 40;
-
-function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?: string) {
-  const e = document.createElement(tag);
-  e.className = cls;
-  if (text !== undefined) e.textContent = text;
-  return e;
-}
 
 const str = (v: unknown) => (typeof v === "string" ? v : undefined);
 

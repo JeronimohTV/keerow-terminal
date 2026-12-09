@@ -1,3 +1,4 @@
+import { el } from "../dom";
 /**
  * Side panel with Kiro's reasoning and tool calls, one collapsible entry each, and the
  * last turn's credits and time pinned at the bottom.
@@ -7,13 +8,6 @@
  */
 
 export type ActivityPosition = "right" | "left" | "hidden";
-
-function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?: string) {
-  const e = document.createElement(tag);
-  e.className = cls;
-  if (text !== undefined) e.textContent = text;
-  return e;
-}
 
 /** A collapsed-by-default entry: "Name >" that opens to show its body. */
 export function activityEntry(cls: string, title: string): { entry: HTMLDetailsElement; head: HTMLElement; body: HTMLElement } {

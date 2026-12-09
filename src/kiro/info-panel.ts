@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { KiroState } from "./state";
+import { el } from "../dom";
 
 /**
  * Left-hand info panel: a clock with today's weather, the folder Kiro works in with its
@@ -18,13 +19,6 @@ export interface InfoPanelEvents {
   onBrowse: () => void;
   /** A changed file was clicked: show the tool call that changed it. */
   onChangedFile: (toolCallId: string) => void;
-}
-
-function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?: string) {
-  const e = document.createElement(tag);
-  e.className = cls;
-  if (text !== undefined) e.textContent = text;
-  return e;
 }
 
 // ── Weather ───────────────────────────
