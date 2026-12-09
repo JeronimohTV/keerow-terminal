@@ -134,13 +134,13 @@ There aren't any published installers yet, so building from source is the way to
 
 ## Coming next
 
-- Kiro slash commands such as `/model` and `/agent`, with autocomplete
-- Session list, with resume and rename
+- A clickable session list you can always see (resuming and renaming already work through `/sessions`)
 - A full code-editor input: multi-line editing, multiple cursors and prompt history
 - Git status in the info panel (branch, changed files, ahead or behind), shown only when you're working in a code project
 - A handover doc link in the prompt area: one click writes up where the session is (what was done, what's next, open questions) so you or another session can pick it up later
 - A settings screen, hot-reloading themes, and shareable theme packs
 - Published Windows installers
+- A Linux build
 
 ## Credits
 
