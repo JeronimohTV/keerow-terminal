@@ -118,6 +118,7 @@ export class KiroPane {
   private openChoices = new Set<() => void>();
   /** Blocks opened by a HUD click, so a second click on the same item can remove them. */
   private hudPanel: { command: string; nodes: Node[] } | null = null;
+  private inputObserver?: ResizeObserver;
   /** Full agent text per completed turn, newest last (for /copy). */
   private responses: string[] = [];
   private turnText = "";
@@ -325,6 +326,16 @@ export class KiroPane {
       grow();
       this.menu.update(this.input.value);
     });
+    // Re-fit when the input gets wider or narrower: its text (or placeholder) wraps differently.
+    // Only a width change triggers it, and grow() only sets the height, so it can't loop.
+    let width = 0;
+    this.inputObserver = new ResizeObserver(([entry]) => {
+      const w = Math.round(entry.contentRect.width);
+      if (w === width) return;
+      width = w;
+      grow();
+    });
+    this.inputObserver.observe(this.input);
     this.input.addEventListener("blur", () => this.menu.close());
     this.input.addEventListener("focus", () => this.events.onFocus?.());
     this.root.addEventListener("mousedown", () => this.events.onFocus?.());
@@ -1016,6 +1027,7 @@ export class KiroPane {
     this.hud.dispose();
     this.info.dispose();
     this.promptObserver?.disconnect();
+    this.inputObserver?.disconnect();
     this.client.stop();
     this.root.remove();
   }

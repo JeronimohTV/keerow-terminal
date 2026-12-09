@@ -106,7 +106,7 @@ body {
 /* Pinned to its box so the log scrolls inside it instead of growing past the window.
    will-change gives it its own transparent compositing layer, which makes Chromium use
    grayscale smoothing: white text then gets the same clean edges as coloured text. */
-.kiro { position: absolute; inset: 0; display: flex; will-change: transform; }
+.kiro { position: absolute; inset: 0; display: flex; will-change: transform; container: kiro / size; }
 .kiro-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .kiro-body { flex: 1; min-height: 0; display: flex; }
 .kiro-body > .kiro-log { flex: 1; min-width: 0; }
@@ -367,7 +367,8 @@ a.md-link:hover { text-decoration-color: currentColor; }
   right: var(--pad);
   bottom: 100%;
   z-index: 5;
-  max-height: 260px;
+  /* Never taller than the space above the prompt, or it covers the title bar in a small window. */
+  max-height: min(260px, calc(100cqh - var(--prompt-h, 0px) - 8px));
   overflow-y: auto;
   padding: 4px;
   background: var(--c-surface);
@@ -553,3 +554,9 @@ a.md-link:hover { text-decoration-color: currentColor; }
 
 /* A finished block of a streamed reply. Its children lay out as if the wrapper weren't there. */
 .md-block { display: contents; }
+
+/* A small pane (a small window, or a narrow split) drops the side panels so the conversation
+   and prompt keep their room. Kept last so it wins over the panels' own display rules. Activity entries stay in the DOM and come back when it grows. */
+@container kiro (max-width: 640px) or (max-height: 400px) {
+  .kiro-info, .kiro-side { display: none; }
+}
