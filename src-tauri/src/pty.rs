@@ -49,6 +49,8 @@ impl Ptys {
 /// that failed came back as Ok. On Windows this terminates the process by id with the result
 /// checked the right way round; the id can't be reused meanwhile, because the exit thread holds
 /// the process handle open until the shell is gone. Elsewhere portable-pty's killer is correct.
+/// Temporary: wezterm fixed this on main in 8afe0ad307 (unreleased as of Dec 2026, wezterm#8338).
+/// Once a portable-pty release after 0.9.0 includes it, upgrade and go back to child.clone_killer().
 struct ShellKiller {
     pid: Option<u32>,
     fallback: Box<dyn ChildKiller + Send + Sync>,
