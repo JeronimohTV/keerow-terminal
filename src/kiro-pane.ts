@@ -113,6 +113,7 @@ export class KiroPane {
   /** Blocks opened by a HUD click, so a second click on the same item can remove them. */
   private hudPanel: { command: string; nodes: Node[] } | null = null;
   private inputObserver?: ResizeObserver;
+  private banner?: ReturnType<typeof buildBanner>;
   /** Full agent text per completed turn, newest last (for /copy). */
   private responses: string[] = [];
   private turnText = "";
@@ -234,7 +235,9 @@ export class KiroPane {
     // Cards are about to leave the screen: answer them, so Kiro isn't left waiting on a reply.
     this.cancelCards(this.openPermissions);
     this.cancelCards(this.openChoices);
-    this.log.replaceChildren(buildBanner(this.theme), buildKiroHeader(this.engine));
+    // The banner is built once and moved back in; only the Kiro header depends on the engine.
+    this.banner ??= buildBanner(this.theme);
+    this.log.replaceChildren(this.banner.el, buildKiroHeader(this.engine));
     this.agentMsg = this.userMsg = this.thought = null;
     this.activity.reset();
     this.tools.clear();
@@ -1024,6 +1027,7 @@ export class KiroPane {
     this.info.dispose();
     this.promptObserver?.disconnect();
     this.inputObserver?.disconnect();
+    this.banner?.dispose();
     this.client.stop();
     this.root.remove();
   }

@@ -13,8 +13,11 @@ function renderWelcome(text: string) {
     .replace(/\n/g, "<br>");
 }
 
-/** The keerow ghost, welcome text and shortcut hints. */
-export function buildBanner(theme: Theme): HTMLElement {
+/**
+ * The keerow ghost, welcome text and shortcut hints. Build it once and reuse the element;
+ * `dispose` stops the observer that keeps the shortcut separators tidy.
+ */
+export function buildBanner(theme: Theme): { el: HTMLElement; dispose: () => void } {
   const banner = el("section", "banner");
 
   const mascot = el("div", "mascot");
@@ -42,15 +45,16 @@ export function buildBanner(theme: Theme): HTMLElement {
     }),
   );
   // Hide the "|" on the first item of each wrapped line so no line starts with one.
-  new ResizeObserver(() => {
+  const observer = new ResizeObserver(() => {
     let top = -1;
     for (const item of shortcuts.children as HTMLCollectionOf<HTMLElement>) {
       item.classList.toggle("line-start", item.offsetTop !== top);
       top = item.offsetTop;
     }
-  }).observe(shortcuts);
+  });
+  observer.observe(shortcuts);
   banner.append(shortcuts);
-  return banner;
+  return { el: banner, dispose: () => observer.disconnect() };
 }
 
 /** Kiro CLI's own welcome lines, minus its ghost art, so it's clear you're in Kiro CLI. */
