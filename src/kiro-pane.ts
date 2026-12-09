@@ -452,10 +452,17 @@ export class KiroPane {
   }
 
   private commandContext(sink?: (n: Node) => void): CommandContext {
+    const pane = this;
     return {
       state: this.state,
-      sessionId: this.sessionId,
-      cwd: this.cwd,
+      // Getters, not copies: a command that starts a new session or changes folder, then
+      // carries on, must see the new values.
+      get sessionId() {
+        return pane.sessionId;
+      },
+      get cwd() {
+        return pane.cwd;
+      },
       info: (t) => this.capture(sink, () => this.notice(t)),
       error: (t) => this.capture(sink, () => this.notice(t, "error")),
       table: (title, rows) => this.capture(sink, () => this.table(title, rows)),
