@@ -25,3 +25,6 @@ dist-ssr
 
 # Planning doc, kept local
 SPEC.md
+# Session handover notes, kept local
+HANDOVER.md
+CODE-REVIEW.md

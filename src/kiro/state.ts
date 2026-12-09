@@ -63,6 +63,9 @@ export class KiroState {
     this.contextPct = null;
     this.contextBreakdown = [];
     this.changedFiles.clear();
+    this.tools = [];
+    this.mcpServers = [];
+    this.skills = [];
     this.changed();
   }
 

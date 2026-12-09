@@ -10,6 +10,7 @@ import { openLink } from "./links";
 interface Spawned {
   id: number;
   shell: string;
+  token: string;
 }
 
 export interface ShellPaneEvents {
@@ -50,6 +51,10 @@ export class ShellPane implements Pane {
   private id: number | null = null;
   private exited = false;
   private disposed = false;
+  /** A pty_spawn is in flight. */
+  private spawning = false;
+  /** This shell's open-kiro secret (empty when its startup script doesn't define `kiro-cli`). */
+  private token = "";
   private resizeObserver?: ResizeObserver;
 
   constructor(
@@ -82,6 +87,7 @@ export class ShellPane implements Pane {
   async open() {
     // xterm.js measures the cell size once, so the font must be loaded first.
     await document.fonts.load(`${this.theme.fonts.main.size}px "Space Mono"`);
+    if (this.disposed) return; // closed while the font loaded
     this.term.loadAddon(this.fit);
     // Plain URLs in shell output: Ctrl+click opens them, so a normal click can still select text.
     this.term.loadAddon(new WebLinksAddon((e, uri) => e.ctrlKey && openLink(uri)));
@@ -97,16 +103,23 @@ export class ShellPane implements Pane {
     this.wireInput();
     this.term.textarea?.addEventListener("focus", () => this.events.onFocus?.());
     this.term.onTitleChange((title) => this.events.onTitle?.(title));
-    // OSC 7777;keerow;open-kiro;<base64 folder> comes from the `kiro-cli` function in the shell's startup script.
+    // OSC 7777;keerow;open-kiro;<token>;<base64 folder> comes from the `kiro-cli` function in the
+    // shell's startup script. It's only honoured with this shell's secret token, so a program's
+    // output can't fake it and close the shell.
     this.term.parser.registerOscHandler(7777, (data) => {
-      const [app, action, b64] = data.split(";");
-      if (app !== "keerow" || action !== "open-kiro" || !b64) return false;
+      const [app, action, token, b64] = data.split(";");
+      if (app !== "keerow" || action !== "open-kiro") return false;
+      if (!this.token || token !== this.token || !b64) return true; // swallow fakes silently
+      let folder: string;
       try {
-        const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-        this.events.onOpenKiro?.(new TextDecoder().decode(bytes));
+        folder = new TextDecoder().decode(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)));
       } catch {
-        // malformed: ignore
+        return true; // malformed
       }
+      // Opening Kiro disposes this terminal, which xterm is still parsing: do it after this write.
+      setTimeout(() => {
+        if (!this.disposed) this.events.onOpenKiro?.(folder);
+      }, 0);
       return true;
     });
     this.resizeObserver = new ResizeObserver(() => requestAnimationFrame(() => this.fitNow()));
@@ -120,6 +133,7 @@ export class ShellPane implements Pane {
 
   /** Skip fitting while hidden (e.g. a background tab); a 0-px box would shrink the shell to 2 columns. */
   private fitNow() {
+    if (this.disposed) return; // a resize frame can still be queued after the pane closes
     if (this.host.clientWidth > 0 && this.host.clientHeight > 0) this.fit.fit();
   }
 
@@ -127,9 +141,18 @@ export class ShellPane implements Pane {
     this.term.focus();
   }
 
+  /**
+   * Start the shell. The pane can close while `pty_spawn` is in flight (a quick tab close, or a
+   * swap to Kiro), so a shell that arrives after that is killed straight away instead of being
+   * left running with no window. Only one spawn runs at a time, so a double Enter after an exit
+   * can't start two shells and orphan the first.
+   */
   private async spawn() {
+    if (this.spawning || this.disposed) return;
+    this.spawning = true;
     const onData = new Channel<ArrayBuffer | number[]>();
     onData.onmessage = (chunk) => {
+      if (this.disposed) return; // output already in flight when the pane closed
       this.term.write(chunk instanceof ArrayBuffer ? new Uint8Array(chunk) : Uint8Array.from(chunk));
     };
     const onExit = new Channel<number>();
@@ -138,17 +161,27 @@ export class ShellPane implements Pane {
       if (this.disposed) return; // killed on purpose (closed, or swapped for a Kiro pane)
       this.events.onExit?.(code);
     };
-    const { id, shell } = await invoke<Spawned>("pty_spawn", {
-      profile: this.profile,
-      cwd: this.cwd,
-      cols: this.term.cols,
-      rows: this.term.rows,
-      onData,
-      onExit,
-    });
-    this.id = id;
+    let spawned: Spawned;
+    try {
+      spawned = await invoke<Spawned>("pty_spawn", {
+        profile: this.profile,
+        cwd: this.cwd,
+        cols: this.term.cols,
+        rows: this.term.rows,
+        onData,
+        onExit,
+      });
+    } finally {
+      this.spawning = false;
+    }
+    if (this.disposed) {
+      invoke("pty_kill", { id: spawned.id }).catch(() => {});
+      return;
+    }
+    this.id = spawned.id;
+    this.token = spawned.token;
     this.exited = false;
-    this.events.onStart?.(shell);
+    this.events.onStart?.(spawned.shell);
   }
 
   /** Keep the pane open after the shell exits; Enter starts a new one. */

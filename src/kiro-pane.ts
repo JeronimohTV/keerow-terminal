@@ -38,6 +38,8 @@ interface AgentCommand {
 const QUIT_WORDS = new Set(["exit", "quit"]);
 const TOOL_STATUS: Record<string, string> = { pending: "○", in_progress: "◌", completed: "✓", failed: "✗" };
 const IDLE_PLACEHOLDER = "Ask Kiro anything  ·  / for commands  ·  /quit to drop to a shell";
+/** How long an approval card ignores keys after it appears. */
+const PERM_KEY_GRACE_MS = 600;
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?: string) {
   const e = document.createElement(tag);
@@ -51,6 +53,10 @@ export class KiroPane {
   private client: AcpClient;
   private engine: "v2" | "v3" = "v3";
   private sessionId: string | null = null;
+  /** A `session/new` is in flight: its id isn't known yet, so updates from any non-retired session are its own. */
+  private starting = false;
+  /** Sessions this pane has left (`/clear`, `/cd`, resume). Their late updates are dropped. */
+  private retired = new Set<string>();
   private cwd = "";
   private busy = false;
   private quitting = false;
@@ -72,7 +78,7 @@ export class KiroPane {
   private input = el("textarea", "kiro-input");
 
   // Current streaming targets for the turn in progress.
-  private agentMsg: { el: HTMLElement; text: string } | null = null;
+  private agentMsg: { el: HTMLElement; text: string; /** text length last rendered */ shown: number } | null = null;
   private userMsg: { el: HTMLElement; text: string } | null = null;
   private thought: { el: HTMLDetailsElement; body: HTMLElement; text: string } | null = null;
   private tools = new Map<string, HTMLDetailsElement>();
@@ -82,8 +88,13 @@ export class KiroPane {
   private recordedChanges = new Set<string>();
   private renderQueued = false;
   private promptObserver: ResizeObserver | null = null;
-  private pendingPermission: (() => void) | null = null;
-  private pendingChoice: (() => void) | null = null;
+  /**
+   * Cancellers for every card still waiting for an answer. Each card adds its own and removes it
+   * when answered, so a second card can't hide the first from Esc, cancel or a log reset, and
+   * every permission request Kiro sends gets a reply.
+   */
+  private openPermissions = new Set<() => void>();
+  private openChoices = new Set<() => void>();
   /** Blocks opened by a HUD click, so a second click on the same item can remove them. */
   private hudPanel: { command: string; nodes: Node[]; observer: MutationObserver } | null = null;
   /** Full agent text per completed turn, newest last (for /copy). */
@@ -180,6 +191,9 @@ export class KiroPane {
   }
 
   private resetLog() {
+    // Cards are about to leave the screen: answer them, so Kiro isn't left waiting on a reply.
+    this.cancelCards(this.openPermissions);
+    this.cancelCards(this.openChoices);
     this.log.replaceChildren(buildBanner(this.theme), buildKiroHeader(this.engine));
     this.agentMsg = this.userMsg = this.thought = null;
     this.activity.reset();
@@ -190,6 +204,11 @@ export class KiroPane {
 
   focus() {
     this.input.focus();
+  }
+
+  /** Answer every open card in `set` as cancelled. A permission card replies "cancelled" to Kiro. */
+  private cancelCards(set: Set<() => void>) {
+    for (const cancel of [...set]) cancel(); // each removes itself as it's answered
   }
 
   private status(text?: string) {
@@ -216,7 +235,16 @@ export class KiroPane {
   }
 
   private async startSession() {
-    const session = await this.client.request<any>("session/new", { cwd: this.cwd, mcpServers: [] });
+    // Leave the old session first, so its late updates can't land in the fresh log while the new
+    // session's early ones (command list, MCP status) are still accepted.
+    this.retireSession();
+    this.starting = true;
+    let session: any;
+    try {
+      session = await this.client.request<any>("session/new", { cwd: this.cwd, mcpServers: [] });
+    } finally {
+      this.starting = false;
+    }
     this.sessionId = session.sessionId;
     this.state.setConfigOptions(session.configOptions);
     this.state.setPresetStores(session._meta?.kiro?.presetStores);
@@ -269,9 +297,9 @@ export class KiroPane {
         this.input.value = "";
         grow();
         this.submit(text);
-      } else if (e.key === "Escape" && (this.busy || this.pendingChoice)) {
+      } else if (e.key === "Escape" && (this.busy || this.openChoices.size)) {
         e.preventDefault();
-        if (this.pendingChoice) this.pendingChoice();
+        if (this.openChoices.size) this.cancelCards(this.openChoices);
         else this.cancel();
       } else if (e.ctrlKey && e.key.toLowerCase() === "c" && this.busy && !window.getSelection()?.toString()) {
         e.preventDefault();
@@ -320,7 +348,7 @@ export class KiroPane {
     if (!panel) return;
     this.hudPanel = null;
     panel.observer.disconnect();
-    this.pendingChoice?.(); // an open picker counts as part of the panel
+    this.cancelCards(this.openChoices); // an open picker counts as part of the panel
     for (const n of panel.nodes) n.parentNode?.removeChild(n);
   }
 
@@ -455,6 +483,7 @@ export class KiroPane {
     this.resetLog();
     this.responses = [];
     this.state.reset();
+    this.retireSession();
     this.sessionId = sessionId; // set first so the replayed updates are accepted
     this.setBusy(true);
     try {
@@ -477,9 +506,8 @@ export class KiroPane {
   }
 
   private async switchEngine(engine: "v2" | "v3") {
-    this.quitting = true;
+    // A stopped client ignores its process's exit, so the old engine dying can't drop this pane to a shell.
     this.client.stop();
-    this.quitting = false;
     this.engine = engine;
     this.sessionId = null;
     this.state.reset();
@@ -520,7 +548,7 @@ export class KiroPane {
 
   private cancel() {
     if (!this.sessionId) return;
-    this.pendingPermission?.();
+    this.cancelCards(this.openPermissions);
     this.client.notify("session/cancel", { sessionId: this.sessionId });
   }
 
@@ -532,13 +560,27 @@ export class KiroPane {
 
   private endStreams() {
     this.endThought();
-    this.agentMsg = null;
+    this.closeAgentMsg();
     this.userMsg = null;
   }
 
   // ── Agent → app ───────────────────────
 
+  private retireSession() {
+    if (this.sessionId) this.retired.add(this.sessionId);
+    this.sessionId = null;
+  }
+
+  /** Whether a notification's session is the current one (or the one being created). Ids are strings. */
+  private isCurrent(sid: unknown): boolean {
+    if (typeof sid !== "string") return false;
+    if (sid === this.sessionId) return true;
+    return this.sessionId === null && this.starting && !this.retired.has(sid);
+  }
+
   private onNotification(method: string, params: any) {
+    // _kiro/* updates may carry a sessionId; when they do, they must be the current session's.
+    if (method.startsWith("_kiro/") && params?.sessionId !== undefined && !this.isCurrent(params.sessionId)) return;
     if (method === "_kiro/tools/didChange") {
       this.state.tools = (params?.tags ?? []).map((t: any) => ({ tag: t.tag, description: t.description ?? "", source: t.source ?? "" }));
       return this.state.changed();
@@ -554,7 +596,7 @@ export class KiroPane {
         .map((i: any) => ({ name: i.name, description: i.description ?? "", scope: i.scope ?? "" }));
       return this.state.changed();
     }
-    if (method !== "session/update" || params?.sessionId !== this.sessionId) return;
+    if (method !== "session/update" || !this.isCurrent(params?.sessionId)) return;
     const u = params.update;
     switch (u?.sessionUpdate) {
       case "agent_message_chunk":
@@ -597,7 +639,7 @@ export class KiroPane {
     if (!this.agentMsg) {
       const e = el("div", "msg agent md");
       this.log.append(e);
-      this.agentMsg = { el: e, text: "" };
+      this.agentMsg = { el: e, text: "", shown: 0 };
     }
     this.agentMsg.text += content.text;
     this.turnText += content.text;
@@ -631,13 +673,30 @@ export class KiroPane {
     this.renderQueued = true;
     requestAnimationFrame(() => {
       this.renderQueued = false;
-      if (this.agentMsg) this.agentMsg.el.innerHTML = renderMarkdown(this.agentMsg.text);
+      this.renderAgentMsg();
       this.scrollToEnd();
     });
   }
 
+  private renderAgentMsg() {
+    const msg = this.agentMsg;
+    if (msg && msg.shown !== msg.text.length) {
+      msg.el.innerHTML = renderMarkdown(msg.text);
+      msg.shown = msg.text.length;
+    }
+  }
+
+  /**
+   * End the current reply block. Text that arrived since the last frame is drawn now:
+   * the queued frame only renders whichever block is current when it fires.
+   */
+  private closeAgentMsg() {
+    this.renderAgentMsg();
+    this.agentMsg = null;
+  }
+
   private toolCall(u: any) {
-    this.agentMsg = null; // text after a tool call starts a new message block
+    this.closeAgentMsg(); // text after a tool call starts a new message block
     this.userMsg = null;
     this.endThought();
     this.toolInfo.set(u.toolCallId, mergeToolInfo(this.toolInfo.get(u.toolCallId), u));
@@ -727,7 +786,7 @@ export class KiroPane {
       "perm",
       info.title ?? "Kiro wants to run a tool",
       options.map((o) => ({ label: o.name, value: o.optionId, tone: o.kind.startsWith("reject") ? "reject" : "allow" })),
-      (fn) => (this.pendingPermission = fn ? () => fn(null) : null),
+      this.openPermissions,
       renderToolDetails(info),
     );
   }
@@ -738,19 +797,19 @@ export class KiroPane {
       "choice",
       title,
       choices.map((c) => ({ label: c.label, detail: c.detail, value: c.value, current: c.current })),
-      (fn) => (this.pendingChoice = fn ? () => fn(null) : null),
+      this.openChoices,
     );
   }
 
   /**
-   * Card with numbered options; resolves with the picked value or null.
-   * `register` receives a canceller (or null once the card is answered).
+   * Card with numbered options; resolves with the picked value, or null when cancelled.
+   * While unanswered, its canceller sits in `open`, so the pane can cancel every open card.
    */
   private card<T>(
     kind: "perm" | "choice",
     title: string,
     options: { label: string; detail?: string; value: T; tone?: string; current?: boolean }[],
-    register: (cancel: ((v: null) => void) | null) => void,
+    open: Set<() => void>,
     details?: HTMLElement,
   ): Promise<T | null> {
     const card = el("div", kind);
@@ -763,27 +822,40 @@ export class KiroPane {
 
     return new Promise((resolve) => {
       let answered = false;
+      const cancel = () => done(null, "Cancelled");
       const done = (value: T | null, label: string) => {
         if (answered) return;
         answered = true;
-        register(null);
+        open.delete(cancel);
         list.replaceChildren(el("span", "card-answer", label));
         card.classList.add("answered");
         this.input.focus();
         resolve(value);
       };
-      register(() => done(null, "Cancelled"));
+      open.add(cancel);
+      // An approval card takes focus so its number keys work, but keys pressed in the first
+      // moment are ignored: they were meant for the prompt, and must never approve a tool.
+      const armedAt = kind === "perm" ? performance.now() + PERM_KEY_GRACE_MS : 0;
+      const armed = () => performance.now() >= armedAt;
       options.forEach((opt, i) => {
         const b = el("button", `card-btn ${opt.tone ?? ""}${opt.current ? " current" : ""}`);
         b.append(el("kbd", "", i < 9 ? String(i + 1) : " "), ` ${opt.label}`);
         if (opt.detail) b.append(el("span", "card-detail", opt.detail));
-        b.addEventListener("click", () => done(opt.value, opt.label));
+        // detail === 0 means the click came from the keyboard (Enter/Space on a focused button).
+        b.addEventListener("click", (e) => {
+          if (e.detail === 0 && !armed()) return;
+          done(opt.value, opt.label);
+        });
         list.append(b);
       });
       // Number keys pick an option while the card has focus; Esc cancels a picker.
       card.tabIndex = -1;
       card.addEventListener("keydown", (e) => {
         if (answered) return;
+        if (!armed()) {
+          e.preventDefault();
+          return;
+        }
         const opt = options[Number(e.key) - 1];
         if (opt) {
           e.preventDefault();
@@ -793,7 +865,10 @@ export class KiroPane {
           done(null, "Cancelled");
         }
       });
-      ((list.querySelector(".current") ?? list.firstElementChild) as HTMLElement | null)?.focus();
+      // A picker focuses its current option so Enter keeps it. An approval card focuses the card
+      // itself, never an option button, so a stray Enter or Space can't approve anything.
+      if (kind === "perm") card.focus();
+      else ((list.querySelector(".current") ?? list.firstElementChild) as HTMLElement | null)?.focus();
     });
   }
 
@@ -829,8 +904,8 @@ export class KiroPane {
 
   dispose() {
     this.quitting = true;
-    this.pendingPermission?.();
-    this.pendingChoice?.();
+    this.cancelCards(this.openPermissions);
+    this.cancelCards(this.openChoices);
     this.hud.dispose();
     this.info.dispose();
     this.promptObserver?.disconnect();

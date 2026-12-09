@@ -7,31 +7,35 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
 use serde::Serialize;
 use tauri::ipc::{Channel, Response};
 use tauri::{AppHandle, Manager, State};
 
+/// One lock per part, so a write stuck on a shell that stopped reading can't block resizing or
+/// killing it (the killer is what unblocks the write), nor any other pane's commands.
 struct Session {
-    master: Box<dyn MasterPty + Send>,
-    writer: Box<dyn Write + Send>,
-    killer: Box<dyn ChildKiller + Send + Sync>,
+    master: Mutex<Box<dyn MasterPty + Send>>,
+    writer: Mutex<Box<dyn Write + Send>>,
+    killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
 }
 
 #[derive(Default)]
 pub struct Ptys {
     next_id: AtomicU32,
-    sessions: Mutex<HashMap<u32, Session>>,
+    sessions: Mutex<HashMap<u32, Arc<Session>>>,
 }
 
 impl Ptys {
     /// Kill every running shell. Called when the app exits.
     pub fn kill_all(&self) {
         if let Ok(mut sessions) = self.sessions.lock() {
-            for (_, mut s) in sessions.drain() {
-                let _ = s.killer.kill();
+            for (_, s) in sessions.drain() {
+                if let Ok(mut k) = s.killer.lock() {
+                    let _ = k.kill();
+                }
             }
         }
     }
@@ -41,6 +45,15 @@ impl Ptys {
 pub struct Spawned {
     id: u32,
     shell: String,
+    /// Secret the shell's `kiro-cli` function puts in its open-kiro OSC; empty for shells without one.
+    token: String,
+}
+
+/// 128 random bits as hex, from the OS's random number generator.
+fn new_token() -> Result<String, String> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).map_err(|e| format!("No randomness for the shell token: {e}"))?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 pub(crate) fn find_on_path(exe: &str) -> Option<PathBuf> {
@@ -109,7 +122,12 @@ fn err(e: impl std::fmt::Display) -> String {
 /// - Defines `kiro-cli` so that `kiro-cli` or `kiro-cli chat` on its own opens a keerow Kiro pane in the
 ///   current folder (private OSC 7777, folder base64-encoded). Any other arguments run the real CLI;
 ///   `kiro-cli --classic` runs Kiro's own interface in the shell.
+/// - The OSC carries this shell's secret token (KEEROW_TOKEN, read once, then removed from the
+///   environment so programs started in the shell don't inherit it). The pane ignores the OSC
+///   without it, so text a program prints (a file, an ssh session, a build log) can't fake it.
 const STARTUP_SCRIPT: &str = r#"
+$script:keerowToken = $env:KEEROW_TOKEN
+Remove-Item Env:KEEROW_TOKEN -ErrorAction SilentlyContinue
 if ((Get-Command prompt).ScriptBlock.ToString() -match '"PS \$\(') {
   function global:prompt { "$($executionContext.SessionState.Path.CurrentLocation)$('>' * ($nestedPromptLevel + 1)) " }
 }
@@ -118,7 +136,7 @@ function global:kiro-cli {
   if ($args.Count -eq 0 -or ($args.Count -eq 1 -and $args[0] -eq 'chat')) {
     $dir = (Get-Location).ProviderPath
     $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($dir))
-    [Console]::Write("$([char]27)]7777;keerow;open-kiro;$b64$([char]7)")
+    [Console]::Write("$([char]27)]7777;keerow;open-kiro;$script:keerowToken;$b64$([char]7)")
     return
   }
   if (-not $exe) { Write-Error 'kiro-cli is not installed or not on PATH.'; return }
@@ -163,9 +181,12 @@ pub fn pty_spawn(
         .map_err(err)?;
 
     let mut cmd = CommandBuilder::new(&profile.program);
+    let mut token = String::new();
     match profile.kind {
         ShellKind::PowerShell => {
+            token = new_token()?;
             cmd.args(["-NoLogo", "-NoExit", "-EncodedCommand", &encode_command(STARTUP_SCRIPT)]);
+            cmd.env("KEEROW_TOKEN", &token);
         }
         ShellKind::Bash => {
             cmd.args(["--login", "-i"]);
@@ -189,7 +210,14 @@ pub fn pty_spawn(
         .sessions
         .lock()
         .map_err(err)?
-        .insert(id, Session { master: pair.master, writer, killer });
+        .insert(
+            id,
+            Arc::new(Session {
+                master: Mutex::new(pair.master),
+                writer: Mutex::new(writer),
+                killer: Mutex::new(killer),
+            }),
+        );
 
     // Output: raw bytes straight to the frontend. xterm.js decodes UTF-8 across chunk boundaries.
     std::thread::spawn(move || {
@@ -215,30 +243,35 @@ pub fn pty_spawn(
         let _ = on_exit.send(code);
     });
 
-    Ok(Spawned { id, shell: profile.name.into() })
+    Ok(Spawned { id, shell: profile.name.into(), token })
 }
 
-#[tauri::command]
+/// The map lock is only held to look the session up, never while writing.
+fn session(state: &Ptys, id: u32) -> Result<Arc<Session>, String> {
+    state.sessions.lock().map_err(err)?.get(&id).cloned().ok_or_else(|| "no such session".to_string())
+}
+
+// `async` runs these on the thread pool instead of the main thread, so a stuck write can't freeze the window.
+#[tauri::command(async)]
 pub fn pty_write(state: State<'_, Ptys>, id: u32, data: String) -> Result<(), String> {
-    let mut sessions = state.sessions.lock().map_err(err)?;
-    let s = sessions.get_mut(&id).ok_or("no such session")?;
-    s.writer.write_all(data.as_bytes()).map_err(err)?;
-    s.writer.flush().map_err(err)
+    let s = session(&state, id)?;
+    let mut w = s.writer.lock().map_err(err)?;
+    w.write_all(data.as_bytes()).map_err(err)?;
+    w.flush().map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn pty_resize(state: State<'_, Ptys>, id: u32, cols: u16, rows: u16) -> Result<(), String> {
-    let sessions = state.sessions.lock().map_err(err)?;
-    let s = sessions.get(&id).ok_or("no such session")?;
-    s.master
-        .resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
-        .map_err(err)
+    let s = session(&state, id)?;
+    let m = s.master.lock().map_err(err)?;
+    m.resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 }).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn pty_kill(state: State<'_, Ptys>, id: u32) -> Result<(), String> {
-    if let Some(mut s) = state.sessions.lock().map_err(err)?.remove(&id) {
-        s.killer.kill().map_err(err)?;
+    let removed = state.sessions.lock().map_err(err)?.remove(&id);
+    if let Some(s) = removed {
+        s.killer.lock().map_err(err)?.kill().map_err(err)?;
     }
     Ok(())
 }

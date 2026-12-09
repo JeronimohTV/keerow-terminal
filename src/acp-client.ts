@@ -33,13 +33,19 @@ export class AcpClient {
 
   constructor(private handlers: AcpHandlers) {}
 
+  /** Set by stop(): this client is finished, so its process's last messages and exit are ignored. */
+  private stopped = false;
+
   /** Starts kiro-cli acp. Returns the working directory the agent runs in. */
   async start(engine?: "v2" | "v3", cwd?: string): Promise<{ cwd: string }> {
     const onMessage = new Channel<string>();
-    onMessage.onmessage = (line) => this.receive(line);
+    onMessage.onmessage = (line) => {
+      if (!this.stopped) this.receive(line);
+    };
     const onExit = new Channel<number>();
     onExit.onmessage = (code) => {
       this.agentId = null;
+      if (this.stopped) return; // we killed it on purpose: not an exit the owner needs to handle
       for (const p of this.pending.values()) p.reject(new Error("Kiro CLI exited"));
       this.pending.clear();
       this.handlers.onExit?.(code);
@@ -69,7 +75,14 @@ export class AcpClient {
     this.write({ jsonrpc: "2.0", method, params }).catch(() => {});
   }
 
+  /**
+   * Kill the agent and retire this client. The process exits a moment later on the Rust side;
+   * that exit, and anything it printed first, is ignored rather than reported. Requests still
+   * waiting are dropped (never settled): their owner is being replaced or closed.
+   */
   stop() {
+    this.stopped = true;
+    this.pending.clear();
     if (this.agentId !== null) invoke("acp_stop", { id: this.agentId }).catch(() => {});
     this.agentId = null;
   }
