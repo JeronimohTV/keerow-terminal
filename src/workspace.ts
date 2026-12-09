@@ -296,8 +296,15 @@ export class Workspace {
     if (!parent) return this.removeTab(tab);
     const sibling = parent.a === leaf ? parent.b : parent.a;
     sibling.el.style.flex = parent.el.style.flex;
+    // Moving the sibling's element in the DOM blurs anything focused inside it, so note it first.
+    const hadFocus = sibling.el.contains(document.activeElement);
     this.replace(parent, sibling);
     if (tab.root.kind === "leaf") tab.el.classList.remove("has-splits");
+    // Only a closed active pane hands focus on; a background pane exiting leaves the active one alone.
+    if (tab.active !== leaf) {
+      if (hadFocus && tab === this.current) tab.active.pane.focus();
+      return;
+    }
     const next = this.leaves(sibling)[0];
     this.setActive(next);
     if (tab === this.current) next.pane.focus();
