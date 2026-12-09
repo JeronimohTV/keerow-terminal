@@ -34,7 +34,7 @@
 ```
 
 > **Heads up: this is a fan project.**
-> keerow-terminal is an unofficial, for-fun project made by a Kiro user for other Kiro users. It is **not** made by, affiliated with, endorsed by, or sponsored by Amazon, AWS or the Kiro team. It's free, and it will never be sold.
+> keerow-terminal is an unofficial, custom, tidy terminal made by a Kiro user for other Kiro users. It is **not** made by, affiliated with, endorsed by, or sponsored by Amazon, AWS or the Kiro team. It's free, and it will never be sold.
 > Kiro is a trademark of Amazon.com, Inc. or its affiliates. If anyone at AWS would like something changed or taken down, open an issue and it'll be sorted quickly.
 
 ## What it is
