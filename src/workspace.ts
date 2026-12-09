@@ -283,12 +283,19 @@ export class Workspace {
         this.setSize(split.a, share);
         this.setSize(split.b, 1 - share);
       };
-      const up = () => {
+      // Any way the drag can end: release, cancel (alt-tab, touch interrupted) or losing the capture.
+      // Ending only on pointerup left the divider following the mouse after a cancel.
+      const end = () => {
         divider.removeEventListener("pointermove", move);
-        divider.removeEventListener("pointerup", up);
+        divider.removeEventListener("pointerup", end);
+        divider.removeEventListener("pointercancel", end);
+        divider.removeEventListener("lostpointercapture", end);
+        if (divider.hasPointerCapture(down.pointerId)) divider.releasePointerCapture(down.pointerId);
       };
       divider.addEventListener("pointermove", move);
-      divider.addEventListener("pointerup", up);
+      divider.addEventListener("pointerup", end);
+      divider.addEventListener("pointercancel", end);
+      divider.addEventListener("lostpointercapture", end);
     });
   }
 
