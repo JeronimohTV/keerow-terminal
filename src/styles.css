@@ -351,6 +351,8 @@ a.md-link:hover { text-decoration-color: currentColor; }
   font-size: var(--font-secondary-size);
 }
 .kiro-hud[data-position="top"] { border-top: 0; border-bottom: 1px solid var(--c-border); }
+/* A theme with no HUD items hides the bar; without this, display: flex above would win over [hidden]. */
+.kiro-hud[hidden] { display: none; }
 .hud-item { padding: 0; border: 0; background: none; font: inherit; color: var(--c-accent-soft); cursor: default; }
 .hud-item:hover { text-decoration: underline; }
 .hud-item.warn { color: var(--c-callout); }
