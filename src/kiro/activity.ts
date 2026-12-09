@@ -104,6 +104,11 @@ export class ActivityPanel {
     this.session.textContent = "Session 0.00 credits";
   }
 
+  /** Drop the oldest entries beyond `max`, so a long session doesn't keep every element alive. */
+  prune(max: number) {
+    while (this.list.childElementCount > max) this.list.firstElementChild!.remove();
+  }
+
   /** Follow new entries only when already at (or near) the bottom. */
   follow(force = false) {
     const box = this.host;

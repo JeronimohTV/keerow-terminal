@@ -41,6 +41,15 @@ const IDLE_PLACEHOLDER = "Ask Kiro anything  ·  / for commands  ·  /quit to dr
 /** How long an approval card ignores keys after it appears. */
 const PERM_KEY_GRACE_MS = 600;
 
+/**
+ * Long-session limits. Past these, the oldest log blocks, activity entries (with the tool
+ * inputs and outputs they hold) and saved replies are dropped, so memory and layout cost
+ * stay flat however long a conversation runs.
+ */
+const MAX_LOG_BLOCKS = 1000;
+const MAX_ACTIVITY_ENTRIES = 1500;
+const MAX_RESPONSES = 50;
+
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?: string) {
   const e = document.createElement(tag);
   e.className = cls;
@@ -200,6 +209,28 @@ export class KiroPane {
     else if (position === "below-input") this.main.append(this.hud.el);
     else this.main.insertBefore(this.hud.el, this.inputRow);
     this.hud.el.dataset.position = position;
+  }
+
+  /** Trim a long session to the limits above. Runs after each turn and after a resume's replay. */
+  private prune() {
+    // The banner and Kiro header (the first two children) stay; then one note that output was trimmed.
+    const keep = 2;
+    if (this.log.childElementCount > keep + MAX_LOG_BLOCKS) {
+      let note = this.log.children[keep] as HTMLElement | undefined;
+      if (!note?.classList.contains("log-trimmed")) {
+        note = el("div", "notice info log-trimmed", "Earlier messages were trimmed to keep keerow-terminal fast.");
+        this.log.insertBefore(note, this.log.children[keep] ?? null);
+      }
+      while (this.log.childElementCount > keep + 1 + MAX_LOG_BLOCKS) this.log.children[keep + 1].remove();
+    }
+    this.activity.prune(MAX_ACTIVITY_ENTRIES);
+    // Tool calls whose rows are gone (from the activity panel, or the log when it's hidden) take their details with them.
+    for (const [id, row] of this.tools) {
+      if (row.isConnected) continue;
+      this.tools.delete(id);
+      this.toolInfo.delete(id);
+    }
+    if (this.responses.length > MAX_RESPONSES) this.responses.splice(0, this.responses.length - MAX_RESPONSES);
   }
 
   private resetLog() {
@@ -514,6 +545,7 @@ export class KiroPane {
       this.notice(e instanceof AcpError ? e.rpc.message : String(e), "error");
       if (previous) this.notice("Still in the previous conversation.");
     } finally {
+      this.prune(); // a long session's replay can be bigger than the limits
       this.setBusy(false);
       this.status();
     }
@@ -560,6 +592,7 @@ export class KiroPane {
       if (!this.quitting) this.notice(e instanceof AcpError ? e.rpc.message : String(e), "error");
     } finally {
       if (this.turnText.trim()) this.responses.push(this.turnText);
+      this.prune();
       this.endStreams();
       this.setBusy(false);
     }
