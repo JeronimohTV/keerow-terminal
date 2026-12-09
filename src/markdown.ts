@@ -50,6 +50,32 @@ function link(href: string, label: string): string {
   return `<a class="md-link" href="${href}" title="${href}">${label}</a>`;
 }
 
+/**
+ * Where the finished part of a streaming reply ends: just after the last blank line that's
+ * outside a code fence, searching from `from` (itself such a boundary, or 0). Rendering the text
+ * before and after a boundary separately gives the same HTML as rendering it whole, because a
+ * blank line outside a fence closes every open block in `renderMarkdown`. Returns `from` when
+ * there's no new boundary. The last line is ignored while it has no newline yet.
+ */
+export function settledBoundary(text: string, from = 0): number {
+  let boundary = from;
+  let inFence = false;
+  let pos = from;
+  for (;;) {
+    const nl = text.indexOf("\n", pos);
+    if (nl < 0) return boundary;
+    const line = text.slice(pos, nl).replace(/\r$/, "");
+    pos = nl + 1;
+    if (inFence) {
+      if (/^\s*```\s*$/.test(line)) inFence = false;
+    } else if (/^\s*```/.test(line)) {
+      inFence = true;
+    } else if (!line.trim()) {
+      boundary = pos;
+    }
+  }
+}
+
 export function renderMarkdown(src: string): string {
   const out: string[] = [];
   const lines = src.replace(/\r\n?/g, "\n").split("\n");

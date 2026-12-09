@@ -542,3 +542,6 @@ a.md-link:hover { text-decoration-color: currentColor; }
 .dot.off { background: var(--c-text-muted); }
 :root[data-status-bar="hidden"] .statusbar { display: none; }
 :root[data-status-bar="hidden"] body { grid-template-rows: 26px 1fr; }
+
+/* A finished block of a streamed reply. Its children lay out as if the wrapper weren't there. */
+.md-block { display: contents; }

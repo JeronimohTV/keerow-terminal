@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { AcpClient, AcpError } from "./acp-client";
 import { buildBanner, buildKiroHeader } from "./banner";
-import { renderMarkdown } from "./markdown";
+import { renderMarkdown, settledBoundary } from "./markdown";
 import { KiroState } from "./kiro/state";
 import { KiroHud, DEFAULT_HUD_ITEMS } from "./kiro/hud";
 import { BUILTIN_COMMANDS, UNAVAILABLE_MESSAGE, findBuiltin, type Choice, type CommandContext } from "./kiro/commands";
@@ -78,7 +78,19 @@ export class KiroPane {
   private input = el("textarea", "kiro-input");
 
   // Current streaming targets for the turn in progress.
-  private agentMsg: { el: HTMLElement; text: string; /** text length last rendered */ shown: number } | null = null;
+  /**
+   * The reply being streamed. Finished markdown blocks (up to `settled` characters, always ending
+   * on a blank line outside a code fence) are rendered once into their own elements; only `tail`,
+   * the unfinished last block, is re-rendered as text arrives.
+   */
+  private agentMsg: {
+    el: HTMLElement;
+    text: string;
+    /** text length last rendered */
+    shown: number;
+    settled: number;
+    tail: HTMLElement;
+  } | null = null;
   private userMsg: { el: HTMLElement; text: string } | null = null;
   private thought: { el: HTMLDetailsElement; body: HTMLElement; text: string } | null = null;
   private tools = new Map<string, HTMLDetailsElement>();
@@ -645,8 +657,10 @@ export class KiroPane {
     if (this.thought) this.endThought();
     if (!this.agentMsg) {
       const e = el("div", "msg agent md");
+      const tail = el("div", "md-block");
+      e.append(tail);
       this.log.append(e);
-      this.agentMsg = { el: e, text: "", shown: 0 };
+      this.agentMsg = { el: e, text: "", shown: 0, settled: 0, tail };
     }
     this.agentMsg.text += content.text;
     this.turnText += content.text;
@@ -685,12 +699,47 @@ export class KiroPane {
     });
   }
 
-  private renderAgentMsg() {
+  /**
+   * Draw new text. Blocks that are complete move out of the tail and are never rendered again,
+   * so a long reply costs work in proportion to the new text, and a selection in an earlier
+   * block survives. While the user has a selection inside the tail, it isn't redrawn until the
+   * reply ends (`force`), so selecting streaming text doesn't get wiped every frame.
+   */
+  private renderAgentMsg(force = false) {
     const msg = this.agentMsg;
-    if (msg && msg.shown !== msg.text.length) {
-      msg.el.innerHTML = renderMarkdown(msg.text);
-      msg.shown = msg.text.length;
+    if (!msg || msg.shown === msg.text.length) return;
+    const boundary = settledBoundary(msg.text, msg.settled);
+    if (boundary > msg.settled) {
+      const done = el("div", "md-block");
+      done.innerHTML = renderMarkdown(msg.text.slice(msg.settled, boundary));
+      msg.el.insertBefore(done, msg.tail);
+      msg.settled = boundary;
     }
+    const sel = window.getSelection();
+    const selectingTail = !!sel && !sel.isCollapsed && (msg.tail.contains(sel.anchorNode) || msg.tail.contains(sel.focusNode));
+    if (selectingTail && !force) {
+      this.queueRenderOnSelectionEnd();
+      return;
+    }
+    msg.tail.innerHTML = renderMarkdown(msg.text.slice(msg.settled));
+    msg.shown = msg.text.length;
+  }
+
+  private selectionWait = false;
+  /** Retry a deferred tail render once the selection is gone. */
+  private queueRenderOnSelectionEnd() {
+    if (this.selectionWait) return;
+    this.selectionWait = true;
+    const check = () => {
+      const sel = window.getSelection();
+      const tail = this.agentMsg?.tail;
+      if (!tail || !sel || sel.isCollapsed || !(tail.contains(sel.anchorNode) || tail.contains(sel.focusNode))) {
+        document.removeEventListener("selectionchange", check);
+        this.selectionWait = false;
+        this.queueRender();
+      }
+    };
+    document.addEventListener("selectionchange", check);
   }
 
   /**
@@ -698,7 +747,7 @@ export class KiroPane {
    * the queued frame only renders whichever block is current when it fires.
    */
   private closeAgentMsg() {
-    this.renderAgentMsg();
+    this.renderAgentMsg(true);
     this.agentMsg = null;
   }
 
