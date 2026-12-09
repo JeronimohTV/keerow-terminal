@@ -8,6 +8,7 @@ import { KiroState } from "./kiro/state";
 import { KiroHud, DEFAULT_HUD_ITEMS } from "./kiro/hud";
 import { BUILTIN_COMMANDS, UNAVAILABLE_MESSAGE, findBuiltin, type Choice, type CommandContext } from "./kiro/commands";
 import { SlashMenu, type MenuEntry } from "./kiro/autocomplete";
+import { PromptEditor } from "./kiro/prompt-input";
 import { fileChange, mergeToolInfo, renderToolCall, renderToolDetails, type ToolInfo } from "./kiro/tool-details";
 import { ActivityPanel, activityEntry } from "./kiro/activity";
 import { InfoPanel } from "./kiro/info-panel";
@@ -113,6 +114,8 @@ export class KiroPane {
   /** Blocks opened by a HUD click, so a second click on the same item can remove them. */
   private hudPanel: { command: string; nodes: Node[] } | null = null;
   private inputObserver?: ResizeObserver;
+  /** History, auto-closing pairs and indent for the prompt box. */
+  private editor!: PromptEditor;
   /** A session/load is replaying history: its turn_completions are old turns. */
   private replaying = false;
   private banner?: ReturnType<typeof buildBanner>;
@@ -319,6 +322,7 @@ export class KiroPane {
   // ── Input ─────────────────────────────
 
   private wireInput() {
+    this.editor = new PromptEditor(this.input, () => this.menu.close());
     const grow = () => {
       this.input.style.height = "auto";
       this.input.style.height = `${this.input.scrollHeight}px`;
@@ -341,7 +345,7 @@ export class KiroPane {
     this.input.addEventListener("focus", () => this.events.onFocus?.());
     this.root.addEventListener("mousedown", () => this.events.onFocus?.());
     this.input.addEventListener("keydown", (e) => {
-      if (this.menu.handleKey(e)) {
+      if (this.menu.handleKey(e) || this.editor.handleKey(e)) {
         e.preventDefault();
         return;
       }
@@ -349,6 +353,7 @@ export class KiroPane {
         e.preventDefault();
         const text = this.input.value;
         if (!text.trim() || this.busy) return;
+        this.editor.remember(text);
         this.input.value = "";
         grow();
         this.submit(text);

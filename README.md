@@ -56,6 +56,7 @@ Instead of wrapping Kiro's own terminal interface, keerow-terminal talks to Kiro
 - **Working folder:** you can also type `/cd` to pick another folder. `/cd F:\Code\my-project` and relative paths like `/cd ..` work too. In a PowerShell tab, typing `kiro-cli` turns that tab into Kiro, working in the tab's current folder. `/quit` takes you back to a shell in the same folder. `kiro-cli --classic` still runs Kiro's own interface in the shell.
 - **Session HUD:** the model, effort, allow policy and context used are always visible above the input. Click any of them to change it.
 - **Slash commands:** type `/` for a menu with your custom agents, steering docs and prompts, plus Kiro CLI's built-ins: `/model`, `/effort`, `/agent`, `/plan`, `/spec`, `/autopilot`, `/permissions`, `/cd`, `/clear`, `/chat`, `/sessions`, `/compact`, `/context`, `/recap`, `/copy`, `/title`, `/tools`, `/mcp`, `/help` and `/quit`. The few that need Kiro's own interface (like `/fullscreen` or `/checkpoint`) are marked in the menu. Run `kiro-cli chat` in a shell tab to use them.
+- **Prompt box:** Enter sends and Shift+Enter adds a line. Up on the first line and Down on the last line step through your earlier prompts, which are kept between sessions. Brackets and quotes close themselves and wrap a selection, and Tab and Shift+Tab indent.
 - **Turn stats:** credits and time show after each turn, and context usage shows in the status bar.
 - **Tab titles:** the tab is named after Kiro's session title.
 - **Drop to a shell:** `/quit`, or Ctrl+D on an empty input, turns the Kiro pane into a shell right where it is. If Kiro exits or can't start, you also land in a shell, with a note saying why.
@@ -130,12 +131,12 @@ There aren't any published installers yet, so building from source is the way to
 
 - The app only ever starts your shells and `kiro-cli acp`. The window can't ask it to run anything else.
 - Kiro's replies are fully escaped before they're shown, so a reply can't inject anything into the app.
-- No telemetry, accounts or tracking. The weather widget is the only thing that calls out: it looks up a rough location from your IP address ([geojs.io](https://www.geojs.io)) and the forecast from [Open-Meteo](https://open-meteo.com), every 30 minutes. Set `layout.info.weather` to `false` to switch it off.
+- No telemetry, accounts or tracking. The weather widget is the only thing that calls out: it looks up a rough location from your IP address ([geojs.io](https://www.geojs.io)) and the forecast from [Open-Meteo](https://open-meteo.com), every 30 minutes. Set `layout.info.weather` to `false` to switch it off. Your prompt history is stored only on this PC, in the app's own storage.
 
 ## Coming next
 
 - A clickable session list you can always see (resuming and renaming already work through `/sessions`)
-- A full code-editor input: multi-line editing, multiple cursors and prompt history
+- A full code-editor input (CodeMirror): multiple cursors, find and replace, and syntax highlighting for pasted code
 - Git status in the info panel (branch, changed files, ahead or behind), shown only when you're working in a code project
 - A handover doc link in the prompt area: one click writes up where the session is (what was done, what's next, open questions) so you or another session can pick it up later
 - A settings screen, hot-reloading themes, and shareable theme packs
