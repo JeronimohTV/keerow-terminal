@@ -14,7 +14,7 @@ use serde::Serialize;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
 
-use crate::pty::find_on_path;
+use crate::pty::find_program;
 
 /// Separate locks for stdin and the process: a write stuck on an agent that stopped reading must
 /// not stop `acp_stop` from killing it (the kill is what unblocks the write).
@@ -44,6 +44,31 @@ impl Agents {
     }
 }
 
+/// Why the agent stopped: its exit code (-1 when unknown) and the last lines it wrote to
+/// stderr, which is where kiro-cli explains a failed start (not signed in, a bad flag).
+#[derive(Serialize)]
+pub struct Exited {
+    code: i32,
+    stderr: String,
+}
+
+/// How much of kiro-cli's stderr is kept for the exit message.
+const STDERR_TAIL_LINES: usize = 8;
+
+/// Keep only the last `STDERR_TAIL_LINES` non-empty lines of `reader`, reading it to the end so
+/// the child never blocks on a full stderr pipe.
+fn stderr_tail<R: BufRead>(reader: R) -> String {
+    let mut tail = std::collections::VecDeque::with_capacity(STDERR_TAIL_LINES);
+    read_lines(reader, 64 * 1024, |line| {
+        if tail.len() == STDERR_TAIL_LINES {
+            tail.pop_front();
+        }
+        tail.push_back(line);
+        true
+    });
+    Vec::from(tail).join("\n")
+}
+
 #[derive(Serialize)]
 pub struct Started {
     id: u32,
@@ -61,9 +86,9 @@ pub fn acp_start(
     engine: Option<String>,
     cwd: Option<String>,
     on_message: Channel<String>,
-    on_exit: Channel<i32>,
+    on_exit: Channel<Exited>,
 ) -> Result<Started, String> {
-    let exe = find_on_path("kiro-cli.exe").ok_or(
+    let exe = find_program("kiro-cli").ok_or(
         "kiro-cli wasn't found on PATH. Install it from https://kiro.dev/cli/ and sign in with `kiro-cli login`.",
     )?;
     let cwd = crate::dirs::start_dir(cwd.as_deref())?.display().to_string();
@@ -80,7 +105,7 @@ pub fn acp_start(
     cmd.current_dir(&cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(Stdio::piped());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -90,7 +115,7 @@ pub fn acp_start(
 
     let mut child = cmd.spawn().map_err(err)?;
     // From here on the process is running: any failure must stop it, or it's left with no owner.
-    let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+    let (Some(stdin), Some(stdout), Some(stderr)) = (child.stdin.take(), child.stdout.take(), child.stderr.take()) else {
         let _ = child.kill();
         let _ = child.wait();
         return Err("kiro-cli started without its pipes".into());
@@ -110,6 +135,7 @@ pub fn acp_start(
         }
     }
 
+    let stderr = std::thread::spawn(move || stderr_tail(BufReader::new(stderr)));
     std::thread::spawn(move || {
         read_lines(BufReader::new(stdout), MAX_LINE, |line| on_message.send(line).is_ok());
         // Stdout closed or reading failed. Kill before waiting: if the agent is still running (after
@@ -123,7 +149,9 @@ pub fn acp_start(
             })
             .and_then(|s| s.code())
             .unwrap_or(-1);
-        let _ = on_exit.send(code);
+        // The process is gone, so its stderr pipe has closed and this returns promptly.
+        let stderr = stderr.join().unwrap_or_default();
+        let _ = on_exit.send(Exited { code, stderr });
     });
 
     Ok(Started { id, cwd })
@@ -238,6 +266,15 @@ mod tests {
             false
         });
         assert_eq!(seen, 1);
+    }
+
+    #[test]
+    fn keeps_the_end_of_stderr() {
+        let input: String = (1..=20).map(|n| format!("line {n}\n")).collect();
+        let tail = stderr_tail(input.as_bytes());
+        assert_eq!(tail.lines().count(), STDERR_TAIL_LINES);
+        assert!(tail.starts_with("line 13") && tail.ends_with("line 20"), "{tail}");
+        assert_eq!(stderr_tail(&b""[..]), "");
     }
 
     #[test]

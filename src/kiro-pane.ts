@@ -157,9 +157,11 @@ export class KiroPane {
     return new AcpClient({
       onNotification: (method, params) => this.onNotification(method, params),
       onRequest: (method, params) => this.onRequest(method, params),
-      onExit: (code) => {
+      onExit: (code, stderr) => {
         if (this.quitting) return;
-        this.events.onQuit?.(`Kiro CLI exited with code ${code}`);
+        // kiro-cli explains a failed start on stderr (not signed in, a bad flag); show its last lines.
+        const why = stderr.trim().split(/\r?\n/).slice(-3).join("\n");
+        this.events.onQuit?.(`Kiro CLI exited with code ${code}${why ? `:\n${why}` : ""}`);
       },
     });
   }

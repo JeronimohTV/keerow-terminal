@@ -131,7 +131,8 @@ export class ShellPane implements Pane {
     this.term.onResize(({ cols, rows }) => {
       if (this.id !== null) invoke("pty_resize", { id: this.id, cols, rows }).catch(() => {});
     });
-    if (this.intro) this.term.write(`\x1b[90m${this.intro}\x1b[0m\r\n`);
+    // The intro (e.g. why Kiro exited) can span lines; the terminal needs \r\n to start each one at the left.
+    if (this.intro) this.term.write(`\x1b[90m${this.intro.replace(/\r?\n/g, "\r\n")}\x1b[0m\r\n`);
     await this.spawn();
   }
 

@@ -10,7 +10,13 @@ fn checked_url(url: &str) -> Result<&str, String> {
     let valid = matches!(rest, Some(r) if !r.is_empty())
         && url.len() <= 4096
         && !url.chars().any(|c| c.is_whitespace() || c.is_control() || c == '"');
-    if valid { Ok(url) } else { Err(format!("Not a web link: {url}")) }
+    if valid {
+        return Ok(url);
+    }
+    // Echo only the start of a rejected value: it came from the page and can be long.
+    let shown: String = url.chars().take(200).collect();
+    let more = if url.chars().count() > 200 { "..." } else { "" };
+    Err(format!("Not a web link: {shown}{more}"))
 }
 
 #[tauri::command]
@@ -46,5 +52,7 @@ mod tests {
         for bad in ["file:///C:/Windows/System32/calc.exe", "https://", "javascript:alert(1)", "C:\\x.exe", "https://a.com/\" x", "https://a.com/ b"] {
             assert!(checked_url(bad).is_err(), "{bad}");
         }
+        let long = format!("x{}", "y".repeat(5000));
+        assert!(checked_url(&long).unwrap_err().len() < 250);
     }
 }

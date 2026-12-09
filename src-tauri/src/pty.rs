@@ -65,6 +65,32 @@ pub(crate) fn find_on_path(exe: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// A program on PATH by its bare name, as a `.exe` or a `.cmd`/`.bat` shim (npm and scoop
+/// install shims). Within each PATH folder the .exe wins, and earlier folders win, like cmd.
+pub(crate) fn find_program(name: &str) -> Option<PathBuf> {
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .flat_map(|dir| ["exe", "cmd", "bat"].map(|ext| dir.join(format!("{name}.{ext}"))))
+        .find(|p| p.is_file())
+}
+
+/// Git Bash: the machine-wide install (64- or 32-bit), a per-user install, or wherever the
+/// git.exe on PATH lives (Git\cmd\git.exe -> Git\bin\bash.exe).
+fn git_bash() -> Option<PathBuf> {
+    let env = |k: &str| std::env::var_os(k).map(PathBuf::from);
+    let mut candidates: Vec<PathBuf> = [
+        env("ProgramFiles").map(|p| p.join(r"Git\bin\bash.exe")),
+        env("ProgramFiles(x86)").map(|p| p.join(r"Git\bin\bash.exe")),
+        env("LOCALAPPDATA").map(|p| p.join(r"Programs\Git\bin\bash.exe")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if let Some(root) = find_on_path("git.exe").and_then(|g| g.parent()?.parent().map(|p| p.to_path_buf())) {
+        candidates.push(root.join(r"bin\bash.exe"));
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
+
 /// A shell the user can open. The frontend only ever sends an `id` from this list.
 #[derive(Serialize, Clone)]
 pub struct Profile {
@@ -93,8 +119,7 @@ fn detect_profiles() -> Vec<Profile> {
     }
     add("powershell", "Windows PowerShell", PathBuf::from("powershell.exe"), ShellKind::PowerShell);
     add("cmd", "Command Prompt", PathBuf::from("cmd.exe"), ShellKind::Cmd);
-    let program_files = std::env::var_os("ProgramFiles").map(PathBuf::from);
-    if let Some(bash) = program_files.map(|p| p.join(r"Git\bin\bash.exe")).filter(|p| p.is_file()) {
+    if let Some(bash) = git_bash() {
         add("git-bash", "Git Bash", bash, ShellKind::Bash);
     }
     if let Some(wsl) = find_on_path("wsl.exe") {
@@ -164,6 +189,9 @@ fn encode_command(script: &str) -> String {
     out
 }
 
+// Tauri commands take their injected handles (app, state) as arguments too; grouping the
+// rest into a struct would only change the shape the frontend sends.
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub fn pty_spawn(
     app: AppHandle,

@@ -23,7 +23,8 @@ export interface AcpHandlers {
   onNotification?: (method: string, params: any) => void;
   /** Requests from the agent (e.g. session/request_permission). Throwing answers with an error. */
   onRequest?: (method: string, params: any) => Promise<unknown>;
-  onExit?: (code: number) => void;
+  /** The agent process ended. `stderr` is the last few lines it wrote there (often why). */
+  onExit?: (code: number, stderr: string) => void;
 }
 
 /** How long a request (other than a prompt turn) waits for Kiro's answer. */
@@ -45,13 +46,13 @@ export class AcpClient {
     onMessage.onmessage = (line) => {
       if (!this.stopped) this.receive(line);
     };
-    const onExit = new Channel<number>();
-    onExit.onmessage = (code) => {
+    const onExit = new Channel<{ code: number; stderr: string }>();
+    onExit.onmessage = ({ code, stderr }) => {
       this.agentId = null;
       if (this.stopped) return; // we killed it on purpose: not an exit the owner needs to handle
       for (const p of this.pending.values()) p.reject(new Error("Kiro CLI exited"));
       this.pending.clear();
-      this.handlers.onExit?.(code);
+      this.handlers.onExit?.(code, stderr);
     };
     const started = await invoke<{ id: number; cwd: string }>("acp_start", { engine, cwd, onMessage, onExit });
     const id = started.id;
