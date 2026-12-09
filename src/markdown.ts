@@ -10,22 +10,40 @@ const escape = (s: string) =>
   s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 
 function inline(text: string): string {
-  // Pull out code spans first so their contents aren't formatted.
-  const codes: string[] = [];
-  let s = escape(text).replace(/`([^`]+)`/g, (_, c) => `\u0000${codes.push(c) - 1}\u0000`);
+  // Code spans and links become placeholders before emphasis runs, so `_` and `*` inside
+  // them (common in URLs) aren't turned into <em>, and a link's label can't hold another link.
+  const held: string[] = [];
+  const hold = (html: string) => `\u0000${held.push(html) - 1}\u0000`;
+  let s = escape(text).replace(/`([^`]+)`/g, (_, c) => hold(`<code>${c}</code>`));
+  // [label](href). The href may contain one level of balanced parentheses, e.g. Wikipedia links.
+  s = s.replace(/\[([^\]]+)\]\(((?:[^()\s]|\([^()\s]*\))+)\)/g, (_, label, href) => hold(link(href, label)));
+  s = s.replace(/(^|[\s(]|&#39;|&quot;)(https?:\/\/(?:(?!&lt;|&gt;|&quot;)[^\s<])+)/g, (_, pre, url) => {
+    const [body, tail] = trimUrl(url);
+    return `${pre}${hold(link(body, body))}${tail}`;
+  });
   s = s
     .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
     .replace(/(^|[^\w*])\*(?!\s)(.+?)\*(?!\w)/g, "$1<em>$2</em>")
-    .replace(/(^|[^\w])_(?!\s)(.+?)_(?!\w)/g, "$1<em>$2</em>")
-    .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, label, href) => link(href, label))
-    .replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, (_, pre, url) => {
-      // Sentence punctuation after a bare URL isn't part of it.
-      const [, body, tail] = url.match(/^(.*?)([.,;:!?'"]*)$/)!;
-      return `${pre}${link(body, body)}${tail}`;
-    });
-  return s.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${codes[Number(i)]}</code>`);
+    .replace(/(^|[^\w])_(?!\s)(.+?)_(?!\w)/g, "$1<em>$2</em>");
+  // Placeholders can nest (a code span inside a link label), so restore until none are left.
+  while (/\u0000\d+\u0000/.test(s)) s = s.replace(/\u0000(\d+)\u0000/g, (_, i) => held[Number(i)]);
+  return s;
 }
 
+/**
+ * Split sentence punctuation off the end of a bare URL. A closing `)` stays when the URL
+ * has a matching `(` (https://en.wikipedia.org/wiki/Foo_(bar)), so only an unmatched one is cut.
+ */
+function trimUrl(url: string): [string, string] {
+  let end = url.length;
+  for (;;) {
+    const body = url.slice(0, end);
+    if (/(?:[.,;:!?]|&#39;)$/.test(body)) end -= body.endsWith("&#39;") ? 5 : 1;
+    else if (body.endsWith(")") && (body.match(/\(/g)?.length ?? 0) < (body.match(/\)/g)?.length ?? 0)) end -= 1;
+    else break;
+  }
+  return [url.slice(0, end), url.slice(end)];
+}
 /** Web links become clickable; anything else (file paths, other schemes) stays plain styled text. */
 function link(href: string, label: string): string {
   if (!/^https?:\/\/\S/i.test(href)) return `<span class="md-link" title="${href}">${label}</span>`;
