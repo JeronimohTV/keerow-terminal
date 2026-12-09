@@ -483,6 +483,7 @@ export class KiroPane {
     this.resetLog();
     this.responses = [];
     this.state.reset();
+    const previous = this.sessionId;
     this.retireSession();
     this.sessionId = sessionId; // set first so the replayed updates are accepted
     this.setBusy(true);
@@ -493,7 +494,13 @@ export class KiroPane {
       this.endStreams();
       this.notice("Resumed session.");
     } catch (e) {
+      // The load failed, so the session we were in is still the live one: keep using it rather than
+      // a session id that doesn't exist.
+      this.endStreams();
+      this.sessionId = previous;
+      if (previous) this.retired.delete(previous);
       this.notice(e instanceof AcpError ? e.rpc.message : String(e), "error");
+      if (previous) this.notice("Still in the previous conversation.");
     } finally {
       this.setBusy(false);
       this.status();
