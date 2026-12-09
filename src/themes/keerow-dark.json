@@ -1,0 +1,53 @@
+{
+  "name": "Keerow Dark",
+  "fonts": {
+    "main": { "family": "'Space Mono', 'Cascadia Mono', Consolas, monospace", "size": 14 },
+    "secondary": { "family": "'Space Mono', 'Cascadia Mono', Consolas, monospace", "size": 12, "style": "italic" }
+  },
+  "colors": {
+    "background": "#0B0A0F",
+    "surface": "#16141C",
+    "border": "#2A2633",
+    "text": "#F2EEF7",
+    "textMuted": "#8C8698",
+    "accent": "#921FE6",
+    "accentSoft": "#C68BFF",
+    "accentDeep": "#3D0D63",
+    "toolCall": "#3DDBD9",
+    "highlight": "#FF5FA2",
+    "callout": "#F5C84C",
+    "success": "#3EE58A",
+    "warning": "#FFD23F",
+    "error": "#FF4D6A"
+  },
+  "terminal": {
+    "cursorStyle": "bar",
+    "cursorBlink": true,
+    "lineHeight": 1.2,
+    "scrollback": 10000,
+    "ansi": {
+      "black": "#16141C",
+      "red": "#FF4D6A",
+      "green": "#3EE58A",
+      "yellow": "#F5C84C",
+      "blue": "#6AA0F6",
+      "magenta": "#B36BFF",
+      "cyan": "#3DDBD9",
+      "white": "#D8D3E0",
+      "brightBlack": "#5A5466",
+      "brightRed": "#FF7A90",
+      "brightGreen": "#7CF0B0",
+      "brightYellow": "#FFE08A",
+      "brightBlue": "#9CC1FF",
+      "brightMagenta": "#D9A6FF",
+      "brightCyan": "#8AF0EE",
+      "brightWhite": "#F2EEF7"
+    }
+  },
+  "layout": {
+    "mascot": { "position": "top-center", "dotSize": 4 },
+    "welcome": { "show": true, "text": "This is **keerow-terminal**.\nAn unofficial, for-fun terminal for ==Kiro CLI==." },
+    "statusBar": { "position": "bottom" },
+    "padding": 16
+  }
+}

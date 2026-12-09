@@ -1,0 +1,429 @@
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { invoke } from "@tauri-apps/api/core";
+import { ShellPane, type Pane } from "./shell-pane";
+import { KiroPane } from "./kiro-pane";
+import { DEFAULT_BINDINGS, chord, label, type Action } from "./keybindings";
+import type { Theme } from "./theme";
+
+export interface Profile {
+  id: string;
+  name: string;
+}
+
+type Dir = "row" | "column";
+
+/** Picker entry for a Kiro pane; every other profile is a shell from the backend. */
+export const KIRO_PROFILE: Profile = { id: "kiro", name: "Kiro CLI" };
+
+interface Leaf {
+  kind: "leaf";
+  el: HTMLElement;
+  pane: Pane;
+  tab: Tab;
+  parent: Split | null;
+  /** Profile id: "kiro" or a shell id. */
+  profile: string;
+  /** Status bar text: the shell name, or Kiro's status. */
+  shell: string;
+  title: string | null;
+  running: boolean;
+  closed: boolean;
+}
+
+interface Split {
+  kind: "split";
+  el: HTMLElement;
+  dir: Dir;
+  a: Node;
+  b: Node;
+  parent: Split | null;
+}
+
+type Node = Leaf | Split;
+
+interface Tab {
+  root: Node;
+  el: HTMLElement;
+  button: HTMLElement;
+  label: HTMLElement;
+  active: Leaf;
+}
+
+export interface WorkspaceEvents {
+  /** Active pane changed or its shell started or stopped. */
+  onStatus?: (shell: string, running: boolean) => void;
+}
+
+const h = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string) => {
+  const el = document.createElement(tag);
+  if (cls) el.className = cls;
+  return el;
+};
+
+/** Titles that are just the shell's exe path carry no information, so the tab shows the profile name instead. */
+const usefulTitle = (t: string) => (t && !/\.exe$/i.test(t.trim()) ? t : null);
+
+/** Tabs, each holding a tree of split panes. */
+export class Workspace {
+  private tabs: Tab[] = [];
+  private current: Tab | null = null;
+
+  constructor(
+    private content: HTMLElement,
+    private tabStrip: HTMLElement,
+    private theme: Theme,
+    private profiles: Profile[],
+    private events: WorkspaceEvents = {},
+  ) {
+    window.addEventListener("keydown", (e) => this.onKey(e), { capture: true });
+  }
+
+  static async create(content: HTMLElement, tabStrip: HTMLElement, theme: Theme, events?: WorkspaceEvents) {
+    await Promise.all([invoke("pty_reset"), invoke("acp_reset")]);
+    const shells = await invoke<Profile[]>("pty_profiles");
+    return new Workspace(content, tabStrip, theme, [KIRO_PROFILE, ...shells], events);
+  }
+
+  get profileList() {
+    return this.profiles;
+  }
+
+  /** Shortcut label for opening profile n (1-based), if it has one. */
+  profileShortcut(index: number) {
+    const binding = Object.entries(DEFAULT_BINDINGS).find(([, a]) => a === `profile${index + 1}`)?.[0];
+    return binding ? label(binding) : "";
+  }
+
+  // ── Panes ─────────────────────────────
+
+  /** The default shell: the first backend profile (PowerShell 7 if installed, else Windows PowerShell). */
+  private get defaultShell() {
+    return this.profiles.find((p) => p.id !== KIRO_PROFILE.id)!.id;
+  }
+
+  private makeLeaf(tab: Tab | null, profile: string): Leaf {
+    const el = h("div", "leaf");
+    const leaf: Leaf = {
+      kind: "leaf", el, tab: tab!, parent: null, profile, shell: "", title: null, running: false, closed: false,
+      pane: null as unknown as Pane, // set just below; the pane's callbacks need the leaf to exist
+    };
+    leaf.pane = profile === KIRO_PROFILE.id ? this.kiroPane(leaf) : this.shellPane(leaf, profile);
+    el.addEventListener("mousedown", () => this.setActive(leaf));
+    return leaf;
+  }
+
+  private host(leaf: Leaf) {
+    const host = h("div", "term-host");
+    leaf.el.replaceChildren(host);
+    return host;
+  }
+
+  private kiroPane(leaf: Leaf): Pane {
+    return new KiroPane(this.host(leaf), this.theme, {
+      onStatus: (text, running) => {
+        leaf.shell = text;
+        leaf.running = running;
+        this.refresh(leaf);
+      },
+      onTitle: (title) => {
+        leaf.title = title;
+        this.refresh(leaf);
+      },
+      onFocus: () => this.setActive(leaf),
+      onQuit: (reason) => this.kiroToShell(leaf, reason),
+    });
+  }
+
+  /** Quitting Kiro keeps the window: the pane becomes a shell in the same place. */
+  private kiroToShell(leaf: Leaf, reason: string | null) {
+    if (leaf.closed) return;
+    leaf.pane.dispose();
+    leaf.profile = this.defaultShell;
+    leaf.title = null;
+    leaf.running = false;
+    leaf.pane = this.shellPane(leaf, leaf.profile, reason ? `[${reason}]` : undefined);
+    this.openLeaf(leaf, leaf.tab === this.current && leaf.tab.active === leaf);
+  }
+
+  private shellPane(leaf: Leaf, profile: string, intro?: string): Pane {
+    return new ShellPane(
+      this.host(leaf),
+      this.theme,
+      profile,
+      {
+        onStart: (shell) => {
+          leaf.shell = shell;
+          leaf.running = true;
+          this.refresh(leaf);
+        },
+        onExit: (code) => this.onPaneExit(leaf, code),
+        onTitle: (title) => {
+          leaf.title = usefulTitle(title);
+          this.refresh(leaf);
+        },
+        onFocus: () => this.setActive(leaf),
+      },
+      intro,
+    );
+  }
+
+  private async openLeaf(leaf: Leaf, focus = true) {
+    await leaf.pane.open();
+    if (focus && !leaf.closed) leaf.pane.focus();
+  }
+
+  /** `exit` with code 0 closes the pane, like Windows Terminal. The last pane in the window stays, so the terminal never vanishes. */
+  private onPaneExit(leaf: Leaf, code: number) {
+    if (leaf.closed) return;
+    leaf.running = false;
+    const lastPane = this.tabs.length === 1 && leaf.tab.root === leaf;
+    if (code === 0 && !lastPane) this.closeLeaf(leaf);
+    else {
+      (leaf.pane as ShellPane).showExited(code);
+      this.refresh(leaf);
+    }
+  }
+
+  private setActive(leaf: Leaf) {
+    if (leaf.closed) return;
+    leaf.tab.active.el.classList.remove("active");
+    leaf.tab.active = leaf;
+    leaf.el.classList.add("active");
+    this.refresh(leaf);
+  }
+
+  private refresh(leaf: Leaf) {
+    const tab = leaf.tab;
+    if (tab.active !== leaf) return;
+    const name = leaf.title ?? (this.profiles.find((p) => p.id === leaf.profile)?.name || "Starting");
+    tab.label.textContent = name;
+    tab.button.title = name;
+    if (tab === this.current) this.events.onStatus?.(leaf.shell || "Starting", leaf.running);
+  }
+
+  private leaves(node: Node): Leaf[] {
+    return node.kind === "leaf" ? [node] : [...this.leaves(node.a), ...this.leaves(node.b)];
+  }
+
+  private setSize(node: Node, share: number) {
+    node.el.style.flex = `${share} 1 0`;
+  }
+
+  splitActive(dir: Dir) {
+    const tab = this.current;
+    if (!tab) return;
+    const target = tab.active;
+    const leaf = this.makeLeaf(tab, this.profileIdFor(target));
+    const split: Split = { kind: "split", el: h("div", `split ${dir}`), dir, a: target, b: leaf, parent: target.parent };
+    split.el.style.flex = target.el.style.flex;
+    this.replace(target, split);
+    const divider = h("div", "divider");
+    split.el.append(target.el, divider, leaf.el);
+    target.parent = split;
+    leaf.parent = split;
+    this.setSize(target, 0.5);
+    this.setSize(leaf, 0.5);
+    this.wireDivider(split, divider);
+    tab.el.classList.add("has-splits");
+    this.setActive(leaf);
+    this.openLeaf(leaf);
+  }
+
+  /** New panes copy the shell of the pane they split from. Splitting a Kiro pane opens the default shell beside it. */
+  private profileIdFor(leaf: Leaf) {
+    return leaf.profile === KIRO_PROFILE.id ? this.defaultShell : leaf.profile;
+  }
+
+  /** Put `next` where `old` sits in the tree and the DOM. */
+  private replace(old: Node, next: Node) {
+    const parent = old.parent;
+    next.parent = parent;
+    if (!parent) this.tabOf(old).root = next;
+    else if (parent.a === old) parent.a = next;
+    else parent.b = next;
+    old.el.replaceWith(next.el);
+  }
+
+  private tabOf(node: Node): Tab {
+    return node.kind === "leaf" ? node.tab : this.tabOf(node.a);
+  }
+
+  private wireDivider(split: Split, divider: HTMLElement) {
+    divider.addEventListener("pointerdown", (down) => {
+      down.preventDefault();
+      divider.setPointerCapture(down.pointerId);
+      const move = (e: PointerEvent) => {
+        const r = split.el.getBoundingClientRect();
+        const pos = split.dir === "row" ? (e.clientX - r.left) / r.width : (e.clientY - r.top) / r.height;
+        const share = Math.min(0.9, Math.max(0.1, pos));
+        this.setSize(split.a, share);
+        this.setSize(split.b, 1 - share);
+      };
+      const up = () => {
+        divider.removeEventListener("pointermove", move);
+        divider.removeEventListener("pointerup", up);
+      };
+      divider.addEventListener("pointermove", move);
+      divider.addEventListener("pointerup", up);
+    });
+  }
+
+  closeLeaf(leaf: Leaf) {
+    if (leaf.closed) return;
+    leaf.closed = true;
+    const tab = leaf.tab;
+    leaf.pane.dispose();
+    const parent = leaf.parent;
+    if (!parent) return this.removeTab(tab);
+    const sibling = parent.a === leaf ? parent.b : parent.a;
+    sibling.el.style.flex = parent.el.style.flex;
+    this.replace(parent, sibling);
+    if (tab.root.kind === "leaf") tab.el.classList.remove("has-splits");
+    const next = this.leaves(sibling)[0];
+    this.setActive(next);
+    if (tab === this.current) next.pane.focus();
+  }
+
+  focusDirection(dir: "left" | "right" | "up" | "down") {
+    const tab = this.current;
+    if (!tab) return;
+    const from = tab.active.el.getBoundingClientRect();
+    const cx = from.left + from.width / 2;
+    const cy = from.top + from.height / 2;
+    let best: Leaf | null = null;
+    let bestDist = Infinity;
+    for (const leaf of this.leaves(tab.root)) {
+      if (leaf === tab.active) continue;
+      const r = leaf.el.getBoundingClientRect();
+      const ok =
+        dir === "left" ? r.right <= from.left + 1 :
+        dir === "right" ? r.left >= from.right - 1 :
+        dir === "up" ? r.bottom <= from.top + 1 :
+        r.top >= from.bottom - 1;
+      if (!ok) continue;
+      const d = Math.hypot(r.left + r.width / 2 - cx, r.top + r.height / 2 - cy);
+      if (d < bestDist) [best, bestDist] = [leaf, d];
+    }
+    if (best) {
+      this.setActive(best);
+      best.pane.focus();
+    }
+  }
+
+  // ── Tabs ──────────────────────────────
+
+  newTab(profileId = this.defaultShell) {
+    const el = h("div", "tab-content");
+    const button = h("div", "tab");
+    const labelEl = h("span", "tab-label");
+    const close = h("button", "tab-close");
+    close.textContent = "\uE8BB";
+    close.setAttribute("aria-label", "Close tab");
+    button.append(labelEl, close);
+    // root and active are set once the first leaf exists; the leaf needs `tab` first.
+    const tab = { el, button, label: labelEl } as Partial<Tab> as Tab;
+    const leaf = this.makeLeaf(tab, profileId);
+    tab.root = leaf;
+    tab.active = leaf;
+    leaf.el.classList.add("active");
+    el.append(leaf.el);
+    this.setSize(leaf, 1);
+    labelEl.textContent = this.profiles.find((p) => p.id === profileId)?.name ?? "Shell";
+
+    button.addEventListener("mousedown", (e) => {
+      if (e.button === 1) e.preventDefault(); // middle-click closes, don't autoscroll
+    });
+    button.addEventListener("click", () => this.activateTab(tab));
+    button.addEventListener("auxclick", (e) => e.button === 1 && this.closeTab(tab));
+    close.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.closeTab(tab);
+    });
+
+    this.tabs.push(tab);
+    this.tabStrip.append(button);
+    this.content.append(el);
+    this.activateTab(tab);
+    this.openLeaf(leaf);
+  }
+
+  activateTab(tab: Tab) {
+    if (this.current) {
+      this.current.el.classList.remove("shown");
+      this.current.button.classList.remove("active");
+    }
+    this.current = tab;
+    tab.el.classList.add("shown");
+    tab.button.classList.add("active");
+    tab.button.scrollIntoView({ block: "nearest", inline: "nearest" });
+    this.refresh(tab.active);
+    requestAnimationFrame(() => tab.active.pane.focus());
+  }
+
+  closeTab(tab: Tab) {
+    for (const leaf of this.leaves(tab.root)) {
+      leaf.closed = true;
+      leaf.pane.dispose();
+    }
+    this.removeTab(tab);
+  }
+
+  private removeTab(tab: Tab) {
+    const i = this.tabs.indexOf(tab);
+    if (i < 0) return;
+    this.tabs.splice(i, 1);
+    tab.el.remove();
+    tab.button.remove();
+    if (this.tabs.length === 0) {
+      getCurrentWindow().close();
+      return;
+    }
+    if (this.current === tab) this.activateTab(this.tabs[Math.min(i, this.tabs.length - 1)]);
+  }
+
+  private cycleTab(step: number) {
+    if (!this.current || this.tabs.length < 2) return;
+    const i = this.tabs.indexOf(this.current);
+    this.activateTab(this.tabs[(i + step + this.tabs.length) % this.tabs.length]);
+  }
+
+  // ── Keys ──────────────────────────────
+
+  private onKey(e: KeyboardEvent) {
+    if (e.type !== "keydown") return;
+    const action = DEFAULT_BINDINGS[chord(e)];
+    if (!action || !this.run(action)) return;
+    e.preventDefault();
+    e.stopPropagation(); // keep the shortcut out of the shell
+  }
+
+  /** Returns false when the action doesn't apply, so the key still reaches the shell. */
+  private run(action: Action): boolean {
+    const n = Number(action.replace(/\D/g, ""));
+    if (action.startsWith("tab") && n) {
+      const tab = this.tabs[n - 1];
+      if (!tab) return false;
+      this.activateTab(tab);
+      return true;
+    }
+    if (action.startsWith("profile") && n) {
+      const profile = this.profiles[n - 1];
+      if (!profile) return false;
+      this.newTab(profile.id);
+      return true;
+    }
+    switch (action) {
+      case "newTab": this.newTab(); return true;
+      case "closePane": if (this.current) this.closeLeaf(this.current.active); return true;
+      case "nextTab": this.cycleTab(1); return true;
+      case "prevTab": this.cycleTab(-1); return true;
+      case "splitRight": this.splitActive("row"); return true;
+      case "splitDown": this.splitActive("column"); return true;
+      case "focusLeft": this.focusDirection("left"); return true;
+      case "focusRight": this.focusDirection("right"); return true;
+      case "focusUp": this.focusDirection("up"); return true;
+      case "focusDown": this.focusDirection("down"); return true;
+    }
+    return false;
+  }
+}

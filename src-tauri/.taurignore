@@ -1,0 +1,3 @@
+# Don't restart the dev build for each icon file the icon tool writes (~50 at once).
+# scripts/make-icon.ps1 touches tauri.conf.json instead, which triggers a single rebuild.
+icons/

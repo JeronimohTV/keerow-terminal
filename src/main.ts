@@ -1,0 +1,69 @@
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { getVersion } from "@tauri-apps/api/app";
+import { applyTheme, type Theme } from "./theme";
+import { Workspace } from "./workspace";
+import keerowDark from "./themes/keerow-dark.json";
+
+const theme = keerowDark as Theme;
+applyTheme(theme);
+
+const $ = <T extends HTMLElement>(sel: string) => document.querySelector<T>(sel)!;
+
+$("#theme-name").textContent = theme.name;
+getVersion().then((v) => ($("#version").textContent = `v${v}`));
+
+const statusDot = $("#status-dot");
+const statusText = $("#status-text");
+const menu = $("#profile-menu");
+const closeMenu = () => (menu.hidden = true);
+
+Workspace.create($("#workspace"), $("#tabs"), theme, {
+  onStatus(shell, running) {
+    statusDot.classList.toggle("off", !running);
+    statusText.textContent = running ? shell : `${shell} · exited`;
+  },
+})
+  .then((ws) => {
+    ws.newTab("kiro"); // the app opens straight into Kiro CLI
+    $("#btn-new-tab").addEventListener("click", () => ws.newTab());
+
+    // Shell picker: one entry per detected profile, with its Ctrl+Shift+n shortcut.
+    menu.replaceChildren(
+      ...ws.profileList.map((p, i) => {
+        const item = document.createElement("button");
+        item.className = "menu-item";
+        const name = document.createElement("span");
+        name.textContent = p.name;
+        const keys = document.createElement("kbd");
+        keys.textContent = ws.profileShortcut(i);
+        item.append(name, keys);
+        item.addEventListener("click", () => {
+          closeMenu();
+          ws.newTab(p.id);
+        });
+        return item;
+      }),
+    );
+    $("#btn-profiles").addEventListener("click", (e) => {
+      e.stopPropagation();
+      const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+      menu.style.top = `${r.bottom}px`;
+      menu.style.right = `${window.innerWidth - r.right}px`;
+      menu.hidden = !menu.hidden;
+    });
+    document.addEventListener("mousedown", (e) => {
+      if (!menu.contains(e.target as Node) && (e.target as HTMLElement).id !== "btn-profiles") closeMenu();
+    });
+    window.addEventListener("keydown", (e) => e.key === "Escape" && closeMenu());
+    window.addEventListener("blur", closeMenu);
+  })
+  .catch((e) => {
+    statusDot.classList.add("off");
+    statusText.textContent = "Shell failed to start";
+    console.error(e);
+  });
+
+const win = getCurrentWindow();
+$("#btn-min").addEventListener("click", () => win.minimize());
+$("#btn-max").addEventListener("click", () => win.toggleMaximize());
+$("#btn-close").addEventListener("click", () => win.close());

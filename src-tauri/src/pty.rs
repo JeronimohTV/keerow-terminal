@@ -1,0 +1,241 @@
+//! Shell sessions over ConPTY (via portable-pty).
+//!
+//! The frontend never chooses the program to run: it asks for "a shell" and the
+//! backend picks a known one. That keeps the command surface small.
+
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Mutex;
+
+use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
+use serde::Serialize;
+use tauri::ipc::{Channel, Response};
+use tauri::{AppHandle, Manager, State};
+
+struct Session {
+    master: Box<dyn MasterPty + Send>,
+    writer: Box<dyn Write + Send>,
+    killer: Box<dyn ChildKiller + Send + Sync>,
+}
+
+#[derive(Default)]
+pub struct Ptys {
+    next_id: AtomicU32,
+    sessions: Mutex<HashMap<u32, Session>>,
+}
+
+impl Ptys {
+    /// Kill every running shell. Called when the app exits.
+    pub fn kill_all(&self) {
+        if let Ok(mut sessions) = self.sessions.lock() {
+            for (_, mut s) in sessions.drain() {
+                let _ = s.killer.kill();
+            }
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub struct Spawned {
+    id: u32,
+    shell: String,
+}
+
+pub(crate) fn find_on_path(exe: &str) -> Option<PathBuf> {
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .map(|dir| dir.join(exe))
+        .find(|p| p.is_file())
+}
+
+/// A shell the user can open. The frontend only ever sends an `id` from this list.
+#[derive(Serialize, Clone)]
+pub struct Profile {
+    id: &'static str,
+    name: &'static str,
+    #[serde(skip)]
+    program: PathBuf,
+    #[serde(skip)]
+    kind: ShellKind,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ShellKind {
+    PowerShell,
+    Cmd,
+    Bash,
+    Wsl,
+}
+
+/// Shells found on this machine, default first: PowerShell 7 if installed, otherwise Windows PowerShell.
+fn detect_profiles() -> Vec<Profile> {
+    let mut list = Vec::new();
+    let mut add = |id, name, program: PathBuf, kind| list.push(Profile { id, name, program, kind });
+    if let Some(p) = find_on_path("pwsh.exe") {
+        add("pwsh", "PowerShell", p, ShellKind::PowerShell);
+    }
+    add("powershell", "Windows PowerShell", PathBuf::from("powershell.exe"), ShellKind::PowerShell);
+    add("cmd", "Command Prompt", PathBuf::from("cmd.exe"), ShellKind::Cmd);
+    let program_files = std::env::var_os("ProgramFiles").map(PathBuf::from);
+    if let Some(bash) = program_files.map(|p| p.join(r"Git\bin\bash.exe")).filter(|p| p.is_file()) {
+        add("git-bash", "Git Bash", bash, ShellKind::Bash);
+    }
+    if let Some(wsl) = find_on_path("wsl.exe") {
+        add("wsl", "WSL", wsl, ShellKind::Wsl);
+    }
+    list
+}
+
+#[tauri::command]
+pub fn pty_profiles() -> Vec<Profile> {
+    detect_profiles()
+}
+
+/// Called when the page loads. After a reload (dev hot reload, F5) the old page's shells
+/// have nobody reading them, so close them. One window means this can't hit live panes.
+#[tauri::command]
+pub fn pty_reset(state: State<'_, Ptys>) {
+    state.kill_all();
+}
+
+fn err(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+/// Runs at shell start. Replaces PowerShell's default prompt ("PS C:\path> ") with one
+/// without the "PS " prefix. A custom prompt from the user's profile is left alone.
+const STARTUP_SCRIPT: &str = r#"
+if ((Get-Command prompt).ScriptBlock.ToString() -match '"PS \$\(') {
+  function global:prompt { "$($executionContext.SessionState.Path.CurrentLocation)$('>' * ($nestedPromptLevel + 1)) " }
+}
+"#;
+
+/// PowerShell's -EncodedCommand takes base64 of UTF-16LE text, which avoids
+/// any quoting problems on the command line.
+fn encode_command(script: &str) -> String {
+    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = chunk.iter().enumerate().fold(0u32, |acc, (i, b)| acc | (*b as u32) << (16 - 8 * i));
+        for i in 0..4 {
+            out.push(if i <= chunk.len() { ABC[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
+        }
+    }
+    out
+}
+
+#[tauri::command]
+pub fn pty_spawn(
+    app: AppHandle,
+    state: State<'_, Ptys>,
+    profile: String,
+    cols: u16,
+    rows: u16,
+    on_data: Channel<Response>,
+    on_exit: Channel<u32>,
+) -> Result<Spawned, String> {
+    let profile = detect_profiles()
+        .into_iter()
+        .find(|p| p.id == profile)
+        .ok_or("unknown profile")?;
+    let pair = native_pty_system()
+        .openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
+        .map_err(err)?;
+
+    let mut cmd = CommandBuilder::new(&profile.program);
+    match profile.kind {
+        ShellKind::PowerShell => {
+            cmd.args(["-NoLogo", "-NoExit", "-EncodedCommand", &encode_command(STARTUP_SCRIPT)]);
+        }
+        ShellKind::Bash => {
+            cmd.args(["--login", "-i"]);
+            cmd.env("TERM", "xterm-256color");
+        }
+        ShellKind::Cmd | ShellKind::Wsl => {}
+    }
+    if let Some(home) = std::env::var_os("USERPROFILE") {
+        cmd.cwd(home);
+    }
+    cmd.env("TERM_PROGRAM", "keerow-terminal");
+    cmd.env("COLORTERM", "truecolor");
+
+    let mut child = pair.slave.spawn_command(cmd).map_err(err)?;
+    drop(pair.slave);
+
+    let mut reader = pair.master.try_clone_reader().map_err(err)?;
+    let writer = pair.master.take_writer().map_err(err)?;
+    let killer = child.clone_killer();
+    let id = state.next_id.fetch_add(1, Ordering::Relaxed);
+
+    state
+        .sessions
+        .lock()
+        .map_err(err)?
+        .insert(id, Session { master: pair.master, writer, killer });
+
+    // Output: raw bytes straight to the frontend. xterm.js decodes UTF-8 across chunk boundaries.
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 16 * 1024];
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if on_data.send(Response::new(buf[..n].to_vec())).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+
+    // Exit: dropping the session closes the PTY, which also ends the reader thread.
+    std::thread::spawn(move || {
+        let code = child.wait().map(|s| s.exit_code()).unwrap_or(1);
+        if let Ok(mut sessions) = app.state::<Ptys>().sessions.lock() {
+            sessions.remove(&id);
+        }
+        let _ = on_exit.send(code);
+    });
+
+    Ok(Spawned { id, shell: profile.name.into() })
+}
+
+#[tauri::command]
+pub fn pty_write(state: State<'_, Ptys>, id: u32, data: String) -> Result<(), String> {
+    let mut sessions = state.sessions.lock().map_err(err)?;
+    let s = sessions.get_mut(&id).ok_or("no such session")?;
+    s.writer.write_all(data.as_bytes()).map_err(err)?;
+    s.writer.flush().map_err(err)
+}
+
+#[tauri::command]
+pub fn pty_resize(state: State<'_, Ptys>, id: u32, cols: u16, rows: u16) -> Result<(), String> {
+    let sessions = state.sessions.lock().map_err(err)?;
+    let s = sessions.get(&id).ok_or("no such session")?;
+    s.master
+        .resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
+        .map_err(err)
+}
+
+#[tauri::command]
+pub fn pty_kill(state: State<'_, Ptys>, id: u32) -> Result<(), String> {
+    if let Some(mut s) = state.sessions.lock().map_err(err)?.remove(&id) {
+        s.killer.kill().map_err(err)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::encode_command;
+
+    #[test]
+    fn encodes_like_powershell() {
+        // [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes(...))
+        assert_eq!(encode_command("a"), "YQA=");
+        assert_eq!(encode_command("ab"), "YQBiAA==");
+        assert_eq!(encode_command("abc"), "YQBiAGMA");
+    }
+}

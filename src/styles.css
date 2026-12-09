@@ -1,0 +1,333 @@
+@import "./fonts.css";
+
+* { box-sizing: border-box; margin: 0; }
+
+html, body { height: 100%; }
+
+body {
+  display: grid;
+  grid-template-rows: 26px 1fr 26px;
+  background: var(--c-background);
+  color: var(--c-text);
+  font-family: var(--font-main);
+  font-size: var(--font-main-size);
+  overflow: hidden;
+  user-select: none;
+}
+
+::selection { background: var(--c-accent-deep); }
+
+/* ── Title bar ───────────────────────────── */
+.titlebar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  padding-left: var(--pad);
+  white-space: nowrap;
+  background: var(--c-surface);
+  border-bottom: 1px solid var(--c-border);
+}
+/* Title text scales with the window (1000px wide = full size) and the tag truncates as a last resort. */
+.brand { flex: none; font-family: var(--font-secondary); font-style: var(--font-secondary-style); font-size: clamp(12px, 1.5vw, 15px); color: var(--c-accent); }
+.brand-dim { color: var(--c-text-muted); font-weight: 400; }
+.tag { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-family: var(--font-secondary); font-style: var(--font-secondary-style); font-size: clamp(10px, 1.2vw, var(--font-secondary-size)); color: var(--c-text-muted); }
+
+.win-buttons { flex: none; margin-left: auto; display: flex; height: 100%; }
+.win-buttons button {
+  width: 46px;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--c-text);
+  font-family: "Segoe Fluent Icons", "Segoe MDL2 Assets";
+  font-size: 10px;
+  cursor: default;
+}
+.win-buttons button:hover { background: var(--c-border); }
+.win-buttons button.close:hover { background: #C42B1C; color: #fff; }
+
+/* ── Stage ───────────────────────────────── */
+.stage {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden; /* nothing in the middle row may spill onto the title or status bar */
+}
+.banner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 18px;
+  padding: calc(var(--pad) * 2) var(--pad) var(--pad);
+}
+:root[data-mascot="top-left"] .banner { align-items: flex-start; }
+:root[data-mascot="top-right"] .banner { align-items: flex-end; }
+
+/* ── Workspace: tabs → split tree → leaves ── */
+.workspace {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  /* No right margin: scrollbars sit flush with the window edge, like Windows Terminal. */
+  margin: 0 0 var(--pad) var(--pad);
+}
+.tab-content { position: absolute; inset: 0; display: none; }
+.tab-content.shown { display: flex; }
+.split { display: flex; min-width: 0; min-height: 0; }
+.split.row { flex-direction: row; }
+.split.column { flex-direction: column; }
+.divider { flex: none; background: var(--c-border); }
+.split.row > .divider { width: 1px; margin: 0 4px; cursor: col-resize; }
+.split.column > .divider { height: 1px; margin: 4px 0; cursor: row-resize; }
+/* Wider invisible grab area around the 1px line. */
+.divider { position: relative; }
+.divider::before { content: ""; position: absolute; inset: -4px; }
+
+.leaf { position: relative; display: flex; min-width: 0; min-height: 0; user-select: text; }
+/* The fit addon sizes rows and columns to .term-host, which has no padding. */
+.term-host { position: relative; flex: 1; min-width: 0; min-height: 0; }
+.term-host .xterm { height: 100%; }
+.term-host .xterm-viewport { background: transparent !important; }
+/* Show which pane has focus, only when there's more than one. */
+.has-splits .leaf.active::after {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  border: 1px solid color-mix(in srgb, var(--c-accent) 60%, transparent);
+  border-radius: 3px;
+  pointer-events: none;
+}
+
+/* ── Kiro pane ───────────────────────────── */
+/* Pinned to its box so the log scrolls inside it instead of growing past the window.
+   will-change gives it its own transparent compositing layer, which makes Chromium use
+   grayscale smoothing: white text then gets the same clean edges as coloured text. */
+.kiro { position: absolute; inset: 0; display: flex; flex-direction: column; will-change: transform; }
+.kiro-log, .kiro-input { will-change: transform; }
+.kiro-log {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 var(--pad) 12px 4px; /* right padding keeps text off the edge-flush scrollbar */
+  line-height: 1.55;
+  user-select: text;
+  scrollbar-width: thin;
+  scrollbar-color: var(--c-border) transparent;
+}
+/* Kiro CLI's welcome lines, in a full-width box that follows the pane's width. */
+.kiro-header {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  margin: 4px 0 20px;
+  padding: 12px 16px;
+  border: 1px solid var(--c-border);
+  border-radius: 6px;
+  text-align: center;
+  overflow-wrap: anywhere;
+  color: var(--c-text-muted);
+  font-size: 13px;
+}
+.kh-title { color: var(--c-text); font-weight: 700; }
+.kiro-header kbd, .msg kbd { font: inherit; color: var(--c-accent-soft); white-space: pre; }
+.md-link { color: var(--c-accent-soft); text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--c-accent-soft) 40%, transparent); }
+
+.msg { margin: 12px 0; overflow-wrap: anywhere; }
+.msg.user { color: var(--c-accent-soft); white-space: pre-wrap; }
+.msg.user::before { content: "> "; color: var(--c-accent); }
+.msg.agent > :first-child { margin-top: 0; }
+.msg.agent > :last-child { margin-bottom: 0; }
+.md p, .md ul, .md ol, .md pre, .md blockquote { margin: 0 0 10px; }
+.md ul, .md ol { padding-left: 22px; }
+.md h1, .md h2, .md h3, .md h4 { margin: 14px 0 6px; font-size: 1em; color: var(--c-accent-soft); }
+.md h1 { font-size: 1.15em; }
+.md code { padding: 0 4px; border-radius: 3px; background: var(--c-surface); color: var(--c-callout); }
+.md pre.md-code { padding: 10px 12px; border: 1px solid var(--c-border); border-radius: 6px; background: var(--c-surface); overflow-x: auto; }
+.md pre.md-code code { padding: 0; background: none; color: var(--c-text); }
+.md blockquote { padding-left: 10px; border-left: 2px solid var(--c-border); color: var(--c-text-muted); }
+.md hr { border: 0; border-top: 1px solid var(--c-border); margin: 12px 0; }
+
+.thought { margin: 8px 0; color: var(--c-text-muted); font-style: italic; }
+.thought summary { cursor: default; font-style: normal; font-size: 12px; list-style: none; }
+.thought summary::before { content: "▸ "; }
+.thought[open] summary::before { content: "▾ "; }
+.thought-body { padding-left: 14px; white-space: pre-wrap; font-size: 13px; }
+
+.tool { display: flex; gap: 8px; margin: 4px 0; color: var(--c-tool-call); font-size: 13px; }
+.tool[data-status="in_progress"] .tool-status { animation: pulse 1s ease-in-out infinite; }
+.tool[data-status="completed"] .tool-status { color: var(--c-success); }
+.tool[data-status="failed"], .tool[data-status="failed"] .tool-status { color: var(--c-error); }
+@keyframes pulse { 50% { opacity: 0.3; } }
+
+.perm { margin: 10px 0; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--c-callout) 50%, transparent); border-radius: 6px; outline: none; }
+.perm-title { margin-bottom: 8px; color: var(--c-callout); }
+.perm-options { display: flex; flex-wrap: wrap; gap: 8px; }
+.perm-btn { padding: 4px 10px; border: 1px solid var(--c-border); border-radius: 4px; background: var(--c-surface); color: var(--c-text); font: inherit; font-size: 13px; }
+.perm-btn kbd { font: inherit; color: var(--c-text-muted); }
+.perm-btn.allow:hover, .perm-btn.allow:focus-visible { border-color: var(--c-success); outline: none; }
+.perm-btn.reject:hover, .perm-btn.reject:focus-visible { border-color: var(--c-error); outline: none; }
+.perm.answered { border-color: var(--c-border); }
+.perm-answer { color: var(--c-text-muted); font-size: 13px; }
+
+.turn-meta { margin: 6px 0 14px; color: var(--c-text-muted); font-family: var(--font-secondary); font-style: var(--font-secondary-style); font-size: var(--font-secondary-size); }
+.notice { margin: 8px 0; color: var(--c-text-muted); font-size: 13px; }
+.notice.error { color: var(--c-error); }
+
+.kiro-input-row { display: flex; gap: 8px; padding: 10px var(--pad) 2px 4px; border-top: 1px solid var(--c-border); }
+.kiro-prompt { color: var(--c-accent); line-height: 1.5; }
+.kiro-input {
+  flex: 1;
+  max-height: 40vh;
+  padding: 0;
+  border: 0;
+  outline: none;
+  resize: none;
+  background: transparent;
+  color: var(--c-text);
+  font: inherit;
+  line-height: 1.5;
+  caret-color: var(--c-accent-soft);
+}
+.kiro-input::placeholder { color: var(--c-text-muted); opacity: 0.6; }
+.kiro.busy .kiro-prompt { animation: pulse 1s ease-in-out infinite; }
+/* ── Tabs (in the title bar) ─────────────── */
+.tabs {
+  display: flex;
+  flex: 1 1 0;
+  min-width: 0;
+  height: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.tab {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 1 180px;
+  min-width: 72px;
+  padding: 0 4px 0 10px;
+  border-right: 1px solid var(--c-border);
+  font-size: 12px;
+  color: var(--c-text-muted);
+  cursor: default;
+}
+.tab:first-child { border-left: 1px solid var(--c-border); }
+.tab:hover { color: var(--c-text); }
+.tab.active { background: var(--c-background); color: var(--c-text); box-shadow: inset 0 -2px 0 var(--c-accent); }
+.tab-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.tab-close, .tab-actions button {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-family: "Segoe Fluent Icons", "Segoe MDL2 Assets";
+  cursor: default;
+}
+.tab-close { width: 20px; height: 20px; font-size: 8px; border-radius: 3px; opacity: 0; }
+.tab:hover .tab-close, .tab.active .tab-close { opacity: 1; }
+.tab-close:hover { background: var(--c-border); }
+.tab-actions { display: flex; flex: none; height: 100%; }
+.tab-actions button { width: 30px; height: 100%; font-size: 10px; color: var(--c-text-muted); }
+.tab-actions button:hover { background: var(--c-border); color: var(--c-text); }
+
+/* ── Shell picker menu ───────────────────── */
+.menu {
+  position: fixed;
+  z-index: 10;
+  min-width: 220px;
+  padding: 4px;
+  background: var(--c-surface);
+  border: 1px solid var(--c-border);
+  border-radius: 6px;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.5);
+}
+.menu[hidden] { display: none; }
+.menu-item {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  width: 100%;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--c-text);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+}
+.menu-item:hover { background: var(--c-border); }
+.menu-item kbd { font: inherit; font-size: 11px; color: var(--c-text-muted); }
+:root[data-mascot="hidden"] .mascot { display: none; }
+
+/* The mascot is real, copyable text, always in Space Mono so the art lines up whatever the theme font is. */
+.mascot {
+  font-family: "Space Mono", monospace;
+  font-size: 14px;
+  line-height: 1.15;
+  letter-spacing: 0;
+  /* Terminal-style: no kerning or ligatures, so every character sits exactly on the grid. */
+  font-kerning: none;
+  font-variant-ligatures: none;
+  font-feature-settings: "kern" 0, "liga" 0, "calt" 0;
+  white-space: pre;
+  user-select: text;
+  cursor: text;
+  color: var(--c-accent);
+  text-shadow: 0 0 2px color-mix(in srgb, var(--c-accent) 25%, transparent);
+}
+/* Dot art: Space Mono cells are 0.612em wide, so this font size makes each cell --dot-size wide.
+   Line height is set in whole px (not 0.612em) so every row lands on the same pixel step. */
+.mascot.dots {
+  font-size: calc(var(--dot-size) / 0.612);
+  line-height: var(--dot-size);
+}
+.welcome { text-align: center; line-height: 1.6; font-size: 15px; }
+.welcome strong { color: var(--c-accent-soft); }
+.welcome .callout { color: var(--c-callout); }
+
+/* Shortcut hints: one line split by "|", wrapping with the window. */
+.shortcuts {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  row-gap: 2px;
+  column-gap: 21px;
+  max-width: 100%;
+  font-family: var(--font-secondary);
+  font-style: var(--font-secondary-style);
+  font-size: var(--font-secondary-size);
+  color: var(--c-text-muted);
+}
+.sc { position: relative; white-space: nowrap; }
+.sc kbd { font: inherit; color: var(--c-accent-soft); }
+/* The "|" sits in the column gap and takes no space, so hiding it can't change how lines wrap. */
+.sc .sep { position: absolute; left: -14px; color: var(--c-border); }
+.sc.line-start .sep { visibility: hidden; }
+.hint { font-family: var(--font-secondary); font-style: var(--font-secondary-style); font-size: var(--font-secondary-size); color: var(--c-text-muted); }
+
+/* ── Status bar ──────────────────────────── */
+.statusbar {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 0 var(--pad);
+  background: var(--c-surface);
+  border-top: 1px solid var(--c-border);
+  font-family: var(--font-secondary);
+  font-style: var(--font-secondary-style);
+  font-size: var(--font-secondary-size);
+  color: var(--c-text-muted);
+}
+.statusbar .push { margin-left: auto; }
+.dot {
+  display: inline-block;
+  width: 7px; height: 7px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: var(--c-success);
+}
+.dot.off { background: var(--c-text-muted); }
+:root[data-status-bar="hidden"] .statusbar { display: none; }
+:root[data-status-bar="hidden"] body { grid-template-rows: 26px 1fr; }

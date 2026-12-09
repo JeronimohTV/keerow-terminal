@@ -1,0 +1,111 @@
+import { Channel, invoke } from "@tauri-apps/api/core";
+
+/** JSON-RPC 2.0 over `kiro-cli acp` (newline-delimited, relayed by the Rust side). */
+
+interface RpcError {
+  code: number;
+  message: string;
+  data?: unknown;
+}
+
+type Message =
+  | { jsonrpc: "2.0"; id: number | string; method: string; params?: unknown }
+  | { jsonrpc: "2.0"; method: string; params?: unknown }
+  | { jsonrpc: "2.0"; id: number | string; result?: unknown; error?: RpcError };
+
+export class AcpError extends Error {
+  constructor(public rpc: RpcError) {
+    super(rpc.message);
+  }
+}
+
+export interface AcpHandlers {
+  onNotification?: (method: string, params: any) => void;
+  /** Requests from the agent (e.g. session/request_permission). Throwing answers with an error. */
+  onRequest?: (method: string, params: any) => Promise<unknown>;
+  onExit?: (code: number) => void;
+}
+
+export class AcpClient {
+  private agentId: number | null = null;
+  private nextId = 1;
+  private pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
+
+  constructor(private handlers: AcpHandlers) {}
+
+  /** Starts kiro-cli acp. Returns the working directory the agent runs in. */
+  async start(engine?: "v2" | "v3"): Promise<{ cwd: string }> {
+    const onMessage = new Channel<string>();
+    onMessage.onmessage = (line) => this.receive(line);
+    const onExit = new Channel<number>();
+    onExit.onmessage = (code) => {
+      this.agentId = null;
+      for (const p of this.pending.values()) p.reject(new Error("Kiro CLI exited"));
+      this.pending.clear();
+      this.handlers.onExit?.(code);
+    };
+    const { id, cwd } = await invoke<{ id: number; cwd: string }>("acp_start", { engine, onMessage, onExit });
+    this.agentId = id;
+    return { cwd };
+  }
+
+  get running() {
+    return this.agentId !== null;
+  }
+
+  request<T = any>(method: string, params: unknown): Promise<T> {
+    const id = this.nextId++;
+    return new Promise<T>((resolve, reject) => {
+      this.pending.set(id, { resolve, reject });
+      this.write({ jsonrpc: "2.0", id, method, params }).catch((e) => {
+        this.pending.delete(id);
+        reject(e);
+      });
+    });
+  }
+
+  notify(method: string, params: unknown) {
+    this.write({ jsonrpc: "2.0", method, params }).catch(() => {});
+  }
+
+  stop() {
+    if (this.agentId !== null) invoke("acp_stop", { id: this.agentId }).catch(() => {});
+    this.agentId = null;
+  }
+
+  private write(msg: Message) {
+    if (this.agentId === null) return Promise.reject(new Error("Kiro CLI isn't running"));
+    return invoke("acp_send", { id: this.agentId, line: JSON.stringify(msg) });
+  }
+
+  private receive(line: string) {
+    let msg: any;
+    try {
+      msg = JSON.parse(line);
+    } catch {
+      return; // not JSON (log noise); ignore
+    }
+    if ("method" in msg && "id" in msg) {
+      this.answer(msg.id, msg.method, msg.params);
+    } else if ("method" in msg) {
+      this.handlers.onNotification?.(msg.method, msg.params);
+    } else if ("id" in msg) {
+      const p = this.pending.get(msg.id);
+      if (!p) return;
+      this.pending.delete(msg.id);
+      if (msg.error) p.reject(new AcpError(msg.error));
+      else p.resolve(msg.result);
+    }
+  }
+
+  private async answer(id: number | string, method: string, params: unknown) {
+    try {
+      if (!this.handlers.onRequest) throw new AcpError({ code: -32601, message: `Method not found: ${method}` });
+      const result = await this.handlers.onRequest(method, params);
+      await this.write({ jsonrpc: "2.0", id, result });
+    } catch (e) {
+      const error = e instanceof AcpError ? e.rpc : { code: -32603, message: String(e) };
+      await this.write({ jsonrpc: "2.0", id, error }).catch(() => {});
+    }
+  }
+}
