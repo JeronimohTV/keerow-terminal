@@ -262,6 +262,14 @@ a.md-link:hover { text-decoration-color: currentColor; }
 .md pre.md-code code { padding: 0; background: none; color: var(--c-text); }
 .md blockquote { padding-left: 10px; border-left: 2px solid var(--c-border); color: var(--c-text-muted); }
 .md hr { border: 0; border-top: 1px solid var(--c-border); margin: 12px 0; }
+/* Tables scroll sideways inside their own box instead of widening the log. */
+.md .md-table-wrap { margin: 0 0 10px; overflow-x: auto; scrollbar-width: thin; scrollbar-color: var(--c-border) transparent; }
+.md table { border-collapse: collapse; font-size: 0.95em; }
+.md th, .md td { padding: 3px 10px; border: 1px solid var(--c-border); text-align: left; vertical-align: top; }
+.md th { color: var(--c-accent-soft); font-weight: normal; background: var(--c-surface); }
+.md .al-center { text-align: center; }
+.md .al-right { text-align: right; }
+.md li > ul, .md li > ol { margin: 2px 0 0; }
 
 /* Reasoning and tool calls: collapsed "Name >" entries in the activity panel (or the log, if it's hidden). */
 .act { margin: 3px 0; font-size: 13px; }

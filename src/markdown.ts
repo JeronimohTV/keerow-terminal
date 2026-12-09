@@ -1,5 +1,6 @@
 /**
- * Small markdown renderer for agent replies.
+ * Small markdown renderer for agent replies: paragraphs, headings, nested lists, tables,
+ * ``` and ~~~ code fences, quotes, rules, and inline code, emphasis and links.
  *
  * Everything is HTML-escaped first, so agent output can never inject markup into the app.
  * Web links are clickable and open in the browser through the backend, which only accepts http(s).
@@ -44,10 +45,25 @@ function trimUrl(url: string): [string, string] {
   }
   return [url.slice(0, end), url.slice(end)];
 }
+
 /** Web links become clickable; anything else (file paths, other schemes) stays plain styled text. */
 function link(href: string, label: string): string {
   if (!/^https?:\/\/\S/i.test(href)) return `<span class="md-link" title="${href}">${label}</span>`;
   return `<a class="md-link" href="${href}" title="${href}">${label}</a>`;
+}
+
+// ── Code fences ──
+
+/** A fence opener: ``` or ~~~ (or longer), then an optional language. */
+function fenceOpen(line: string): { marker: string; lang: string } | null {
+  const m = line.match(/^\s*(`{3,}|~{3,})\s*([\w+-]*)/);
+  return m ? { marker: m[1], lang: m[2] } : null;
+}
+
+/** Whether `line` closes a fence opened with `marker`: the same character, at least as many, alone on the line. */
+function fenceCloses(line: string, marker: string): boolean {
+  const m = line.match(/^\s*(`{3,}|~{3,})\s*$/);
+  return !!m && m[1][0] === marker[0] && m[1].length >= marker.length;
 }
 
 /**
@@ -59,78 +75,160 @@ function link(href: string, label: string): string {
  */
 export function settledBoundary(text: string, from = 0): number {
   let boundary = from;
-  let inFence = false;
+  let fence: string | null = null;
   let pos = from;
   for (;;) {
     const nl = text.indexOf("\n", pos);
     if (nl < 0) return boundary;
     const line = text.slice(pos, nl).replace(/\r$/, "");
     pos = nl + 1;
-    if (inFence) {
-      if (/^\s*```\s*$/.test(line)) inFence = false;
-    } else if (/^\s*```/.test(line)) {
-      inFence = true;
-    } else if (!line.trim()) {
-      boundary = pos;
+    if (fence) {
+      if (fenceCloses(line, fence)) fence = null;
+    } else {
+      const open = fenceOpen(line);
+      if (open) fence = open.marker;
+      else if (!line.trim()) boundary = pos;
     }
   }
+}
+
+// ── Tables ──
+
+type Align = "left" | "center" | "right" | "";
+
+/** The cells of a table row: outer pipes are optional, and `\|` is a literal pipe. */
+function tableCells(line: string): string[] {
+  const s = line.trim().replace(/^\|/, "").replace(/(?<!\\)\|$/, "");
+  return s.split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, "|"));
+}
+
+/** Column alignments from a separator row like `| :--- | :---: | ---: |`, or null if it isn't one. */
+function tableAlign(line: string): Align[] | null {
+  if (!line.includes("-") || !/^[\s|:-]+$/.test(line)) return null;
+  const cells = tableCells(line);
+  if (!cells.length || !cells.every((c) => /^:?-+:?$/.test(c))) return null;
+  return cells.map((c) => (c.startsWith(":") && c.endsWith(":") ? "center" : c.endsWith(":") ? "right" : c.startsWith(":") ? "left" : ""));
+}
+
+function renderTable(header: string[], align: Align[], rows: string[][]): string {
+  const cell = (tag: "th" | "td", text: string, i: number) => {
+    const a = align[i] ? ` class="al-${align[i]}"` : "";
+    return `<${tag}${a}>${inline(text)}</${tag}>`;
+  };
+  const head = `<tr>${header.map((h, i) => cell("th", h, i)).join("")}</tr>`;
+  // Every row gets the header's number of columns: short rows are padded, extra cells dropped.
+  const body = rows.map((r) => `<tr>${header.map((_, i) => cell("td", r[i] ?? "", i)).join("")}</tr>`).join("");
+  return `<div class="md-table-wrap"><table class="md-table"><thead>${head}</thead><tbody>${body}</tbody></table></div>`;
+}
+
+// ── Lists ──
+
+interface ListItem {
+  lines: string[];
+  children: ListNode[];
+}
+interface ListNode {
+  ordered: boolean;
+  indent: number;
+  items: ListItem[];
+}
+
+const indentOf = (s: string) => s.replace(/\t/g, "    ").length;
+
+function renderList(list: ListNode): string {
+  const tag = list.ordered ? "ol" : "ul";
+  const items = list.items.map((it) => `<li>${it.lines.map(inline).join("<br>")}${it.children.map(renderList).join("")}</li>`);
+  return `<${tag}>${items.join("")}</${tag}>`;
 }
 
 export function renderMarkdown(src: string): string {
   const out: string[] = [];
   const lines = src.replace(/\r\n?/g, "\n").split("\n");
   let para: string[] = [];
-  let list: { ordered: boolean; items: string[] } | null = null;
+  /** Open lists, outermost first. A deeper indent nests a list in the last item above it. */
+  let stack: ListNode[] = [];
 
   const flushPara = () => {
     if (para.length) out.push(`<p>${para.map(inline).join("<br>")}</p>`);
     para = [];
   };
   const flushList = () => {
-    if (list) {
-      const tag = list.ordered ? "ol" : "ul";
-      out.push(`<${tag}>${list.items.map((i) => `<li>${inline(i)}</li>`).join("")}</${tag}>`);
-    }
-    list = null;
+    if (stack.length) out.push(renderList(stack[0]));
+    stack = [];
   };
   const flush = () => {
     flushPara();
     flushList();
   };
+  const addItem = (indent: number, ordered: boolean, text: string) => {
+    while (stack.length > 1 && indent < stack[stack.length - 1].indent) stack.pop();
+    let top = stack[stack.length - 1];
+    if (top && indent > top.indent && top.items.length) {
+      // Deeper than the current list: a new list inside its last item.
+      const child: ListNode = { ordered, indent, items: [] };
+      top.items[top.items.length - 1].children.push(child);
+      stack.push(child);
+      top = child;
+    } else if (!top || top.ordered !== ordered) {
+      if (stack.length <= 1) {
+        // A new top-level list (or the kind changed at the top level).
+        flushList();
+        top = { ordered, indent, items: [] };
+        stack = [top];
+      } else {
+        // The kind changed inside a nested list: a sibling list in the same parent item.
+        stack.pop();
+        const parent = stack[stack.length - 1];
+        top = { ordered, indent, items: [] };
+        parent.items[parent.items.length - 1].children.push(top);
+        stack.push(top);
+      }
+    }
+    top.items.push({ lines: [text], children: [] });
+  };
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    const fence = line.match(/^\s*```\s*([\w+-]*)/);
+    const fence = fenceOpen(line);
     if (fence) {
       flush();
       const code: string[] = [];
-      while (++i < lines.length && !/^\s*```\s*$/.test(lines[i])) code.push(lines[i]);
-      const lang = fence[1] ? ` data-lang="${escape(fence[1])}"` : "";
+      while (++i < lines.length && !fenceCloses(lines[i], fence.marker)) code.push(lines[i]);
+      const lang = fence.lang ? ` data-lang="${escape(fence.lang)}"` : "";
       out.push(`<pre class="md-code"${lang}><code>${escape(code.join("\n"))}</code></pre>`);
       continue;
     }
+    // A table: a row with pipes, then a separator row. It runs until a blank line or a line without a pipe.
+    const align = line.includes("|") && i + 1 < lines.length ? tableAlign(lines[i + 1]) : null;
+    if (align) {
+      flush();
+      const header = tableCells(line);
+      const rows: string[][] = [];
+      i += 1; // the separator
+      while (i + 1 < lines.length && lines[i + 1].includes("|") && lines[i + 1].trim()) rows.push(tableCells(lines[++i]));
+      out.push(renderTable(header, align, rows));
+      continue;
+    }
     const heading = line.match(/^(#{1,6})\s+(.*)$/);
-    const bullet = line.match(/^\s*[-*+]\s+(.*)$/);
-    const numbered = line.match(/^\s*\d+[.)]\s+(.*)$/);
+    const item = line.match(/^(\s*)([-*+]|\d+[.)])\s+(.*)$/);
     if (heading) {
       flush();
       out.push(`<h${heading[1].length}>${inline(heading[2])}</h${heading[1].length}>`);
     } else if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) {
       flush();
       out.push("<hr>");
-    } else if (bullet || numbered) {
+    } else if (item) {
       flushPara();
-      const ordered = !bullet;
-      if (!list || list.ordered !== ordered) {
-        flushList();
-        list = { ordered, items: [] };
-      }
-      list.items.push((bullet ?? numbered)![1]);
+      addItem(indentOf(item[1]), /\d/.test(item[2]), item[3]);
     } else if (/^\s*>\s?/.test(line)) {
       flush();
       out.push(`<blockquote>${inline(line.replace(/^\s*>\s?/, ""))}</blockquote>`);
     } else if (!line.trim()) {
       flush();
+    } else if (stack.length && /^\s+\S/.test(line)) {
+      // An indented line under a list item continues that item.
+      const top = stack[stack.length - 1];
+      top.items[top.items.length - 1].lines.push(line.trim());
     } else {
       flushList();
       para.push(line);
