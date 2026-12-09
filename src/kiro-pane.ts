@@ -38,6 +38,10 @@ interface AgentCommand {
 
 /** Bare words that also quit, for people who type them out of habit. */
 const QUIT_WORDS = new Set(["exit", "quit"]);
+/** Quitting works even while Kiro is busy, so a stuck turn can't trap the pane. */
+const isQuit = (text: string) => QUIT_WORDS.has(text.trim().toLowerCase()) || /^\/(quit|exit|q)\s*$/i.test(text.trim());
+/** How long Kiro gets to stop after Esc before the pane says it isn't responding. */
+const CANCEL_GRACE_MS = 10_000;
 const TOOL_STATUS: Record<string, string> = { pending: "○", in_progress: "◌", completed: "✓", failed: "✗" };
 const IDLE_PLACEHOLDER = "Ask Kiro anything  ·  / for commands  ·  /quit to drop to a shell";
 /** How long an approval card ignores keys after it appears. */
@@ -116,6 +120,9 @@ export class KiroPane {
   private inputObserver?: ResizeObserver;
   /** History, auto-closing pairs and indent for the prompt box. */
   private editor!: PromptEditor;
+  private cancelTimer?: number;
+  /** Esc went unanswered for CANCEL_GRACE_MS: the next Esc restarts Kiro CLI. */
+  private unresponsive = false;
   /** A session/load is replaying history: its turn_completions are old turns. */
   private replaying = false;
   private banner?: ReturnType<typeof buildBanner>;
@@ -352,7 +359,7 @@ export class KiroPane {
       if (e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();
         const text = this.input.value;
-        if (!text.trim() || this.busy) return;
+        if (!text.trim() || (this.busy && !isQuit(text))) return;
         this.editor.remember(text);
         this.input.value = "";
         grow();
@@ -636,14 +643,47 @@ export class KiroPane {
     }
   }
 
+  /**
+   * Esc or Ctrl+C during a turn. If Kiro hasn't stopped CANCEL_GRACE_MS later (a hung engine never
+   * answers the cancel), the pane says so, and the next Esc restarts Kiro CLI instead of waiting.
+   */
   private cancel() {
+    if (this.unresponsive) return void this.restartAgent();
     if (!this.sessionId) return;
     this.cancelCards(this.openPermissions);
     this.client.notify("session/cancel", { sessionId: this.sessionId });
+    window.clearTimeout(this.cancelTimer);
+    this.cancelTimer = window.setTimeout(() => {
+      if (!this.busy) return;
+      this.unresponsive = true;
+      this.notice("Kiro CLI isn't responding. Press Esc again to restart it, or type /quit to drop to a shell.", "error");
+    }, CANCEL_GRACE_MS);
+  }
+
+  /** Stop the stuck kiro-cli (its engine and MCP servers go with it) and start a fresh one here. */
+  private async restartAgent() {
+    this.unresponsive = false;
+    window.clearTimeout(this.cancelTimer);
+    this.cancelCards(this.openPermissions);
+    this.cancelCards(this.openChoices);
+    this.endStreams();
+    // A stopped client drops its pending requests without settling them, so the stuck turn's
+    // prompt() never reaches its finally: clear the busy state here instead.
+    this.client.stop();
+    this.client = this.makeClient();
+    this.setBusy(false);
+    this.state.reset();
+    this.agentCommands = [];
+    this.notice("Restarted Kiro CLI. This is a new conversation; the stuck one may still be listed in /sessions.");
+    await this.connect();
   }
 
   private setBusy(busy: boolean) {
     this.busy = busy;
+    if (!busy) {
+      window.clearTimeout(this.cancelTimer);
+      this.unresponsive = false;
+    }
     this.root.classList.toggle("busy", busy);
     this.input.placeholder = busy ? "Working…  ·  Esc to cancel" : IDLE_PLACEHOLDER;
   }
@@ -1043,6 +1083,7 @@ export class KiroPane {
     this.promptObserver?.disconnect();
     this.inputObserver?.disconnect();
     this.banner?.dispose();
+    window.clearTimeout(this.cancelTimer);
     this.client.stop();
     this.root.remove();
   }

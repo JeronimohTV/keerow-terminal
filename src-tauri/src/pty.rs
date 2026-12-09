@@ -19,7 +19,7 @@ use tauri::{AppHandle, Manager, State};
 struct Session {
     master: Mutex<Box<dyn MasterPty + Send>>,
     writer: Mutex<Box<dyn Write + Send>>,
-    killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
+    killer: Mutex<ShellKiller>,
 }
 
 #[derive(Default)]
@@ -41,6 +41,49 @@ impl Ptys {
                 let _ = k.kill();
             }
         }
+    }
+}
+
+/// Ends a shell. portable-pty 0.9.0's Windows killer has its TerminateProcess check inverted
+/// (win/mod.rs: `if res != 0 { Err }`), so a kill that worked came back as "os error 0" and one
+/// that failed came back as Ok. On Windows this terminates the process by id with the result
+/// checked the right way round; the id can't be reused meanwhile, because the exit thread holds
+/// the process handle open until the shell is gone. Elsewhere portable-pty's killer is correct.
+struct ShellKiller {
+    pid: Option<u32>,
+    fallback: Box<dyn ChildKiller + Send + Sync>,
+}
+
+impl ShellKiller {
+    fn kill(&mut self) -> std::io::Result<()> {
+        #[cfg(windows)]
+        if let Some(pid) = self.pid {
+            return terminate_process(pid);
+        }
+        self.fallback.kill()
+    }
+}
+
+#[cfg(windows)]
+fn terminate_process(pid: u32) -> std::io::Result<()> {
+    use std::ffi::c_void;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+        fn TerminateProcess(process: *mut c_void, exit_code: u32) -> i32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+    }
+    const PROCESS_TERMINATE: u32 = 0x0001;
+    // SAFETY: plain Win32 calls; the handle is checked before use and closed exactly once.
+    unsafe {
+        let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
+        if handle.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+        let ok = TerminateProcess(handle, 1) != 0;
+        let error = std::io::Error::last_os_error();
+        CloseHandle(handle);
+        if ok { Ok(()) } else { Err(error) }
     }
 }
 
@@ -276,7 +319,7 @@ pub fn pty_spawn(
             return Err(err(e));
         }
     };
-    let killer = child.clone_killer();
+    let killer = ShellKiller { pid: child.process_id(), fallback: child.clone_killer() };
     let id = state.next_id.fetch_add(1, Ordering::Relaxed);
     let session = Arc::new(Session {
         master: Mutex::new(pair.master),
@@ -366,6 +409,18 @@ pub fn pty_kill(state: State<'_, Ptys>, id: u32) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::encode_command;
+
+    #[cfg(windows)]
+    #[test]
+    fn terminate_process_reports_the_real_result() {
+        let mut child = std::process::Command::new("ping").args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+        let pid = child.id();
+        assert!(super::terminate_process(pid).is_ok(), "a running process is killed without an error");
+        let status = child.wait().unwrap();
+        assert_eq!(status.code(), Some(1), "the process ended with the kill's exit code");
+        drop(child); // closes the last handle, so the id no longer names a process
+        assert!(super::terminate_process(pid).is_err(), "a process that's gone is reported as an error");
+    }
 
     #[cfg(windows)]
     #[test]
