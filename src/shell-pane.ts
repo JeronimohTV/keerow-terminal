@@ -163,25 +163,26 @@ export class ShellPane implements Pane {
   private async spawn() {
     if (this.spawning || this.disposed) return;
     this.spawning = true;
-    const onData = new Channel<ArrayBuffer | number[]>();
-    onData.onmessage = (chunk) => {
-      if (this.disposed) return; // output already in flight when the pane closed
-      this.term.write(chunk instanceof ArrayBuffer ? new Uint8Array(chunk) : Uint8Array.from(chunk));
-    };
     // The shell can exit before pty_spawn returns (a missing WSL distro, say). Its exit message then
     // arrives first, and the code after the await must not mark the dead shell as running.
     let died = false;
-    const onExit = new Channel<number>();
-    onExit.onmessage = (code) => {
+    const onExit = (code: number) => {
       died = true;
       this.id = null;
       if (this.disposed) return; // killed on purpose (closed, or swapped for a Kiro pane)
       this.events.onExit?.(code);
     };
+    // Output arrives as raw bytes; the exit comes last on the same channel as {exit: code}, so it can't overtake the output.
+    const onData = new Channel<ArrayBuffer | number[] | { exit: number }>();
+    onData.onmessage = (chunk) => {
+      if (!(chunk instanceof ArrayBuffer) && !Array.isArray(chunk)) return onExit(chunk.exit);
+      if (this.disposed) return; // output already in flight when the pane closed
+      this.term.write(chunk instanceof ArrayBuffer ? new Uint8Array(chunk) : Uint8Array.from(chunk));
+    };
     const size = { cols: this.term.cols, rows: this.term.rows };
     let spawned: Spawned;
     try {
-      spawned = await invoke<Spawned>("pty_spawn", { profile: this.profile, cwd: this.cwd, ...size, onData, onExit });
+      spawned = await invoke<Spawned>("pty_spawn", { profile: this.profile, cwd: this.cwd, ...size, onData });
     } catch (e) {
       if (this.disposed) return;
       // Say why in the pane instead of leaving it blank on "Starting"; Enter tries again.

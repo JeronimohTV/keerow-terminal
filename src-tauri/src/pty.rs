@@ -209,14 +209,14 @@ pub fn os_build() -> u32 {
     0
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn pty_profiles() -> Vec<Profile> {
     detect_profiles()
 }
 
 /// Called when the page loads. After a reload (dev hot reload, F5) the old page's shells
 /// have nobody reading them, so close them. One window means this can't hit live panes.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn pty_reset(state: State<'_, Ptys>) {
     state.kill_all();
 }
@@ -273,7 +273,7 @@ fn encode_command(script: &str) -> String {
 // Tauri commands take their injected handles (app, state) as arguments too; grouping the
 // rest into a struct would only change the shape the frontend sends.
 #[allow(clippy::too_many_arguments)]
-#[tauri::command]
+#[tauri::command(async)]
 pub fn pty_spawn(
     app: AppHandle,
     state: State<'_, Ptys>,
@@ -281,8 +281,10 @@ pub fn pty_spawn(
     cwd: Option<String>,
     cols: u16,
     rows: u16,
+    // Output as raw bytes, then the exit as one small JSON message `{"exit": code}`. Both go through
+    // this one channel because the frontend only keeps messages in order within a channel: a separate
+    // exit channel could deliver `[process exited]` before a large last chunk (sent the slower way).
     on_data: Channel<Response>,
-    on_exit: Channel<u32>,
 ) -> Result<Spawned, String> {
     let profile = detect_profiles()
         .into_iter()
@@ -342,6 +344,7 @@ pub fn pty_spawn(
     // Output: raw bytes straight to the frontend. xterm.js decodes UTF-8 across chunk boundaries.
     // `drained` fires when the output pipe has ended, so the exit can wait for the last bytes.
     let (drained_tx, drained) = std::sync::mpsc::channel::<()>();
+    let on_exit = on_data.clone();
     std::thread::spawn(move || {
         let mut buf = [0u8; 16 * 1024];
         loop {
@@ -366,7 +369,7 @@ pub fn pty_spawn(
         let removed = app.state::<Ptys>().sessions.lock().ok().and_then(|mut s| s.remove(&id));
         drop(removed);
         let _ = drained.recv_timeout(std::time::Duration::from_secs(2));
-        let _ = on_exit.send(code);
+        let _ = on_exit.send(Response::new(format!("{{\"exit\":{code}}}")));
     });
 
     Ok(Spawned { id, shell: profile.name.into(), token })

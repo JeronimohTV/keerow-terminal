@@ -14,6 +14,7 @@ use serde::Serialize;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
 
+use crate::job::Job;
 use crate::pty::find_program;
 
 /// Separate locks for stdin and the process: a write stuck on an agent that stopped reading must
@@ -21,6 +22,24 @@ use crate::pty::find_program;
 struct Agent {
     stdin: Mutex<ChildStdin>,
     child: Mutex<Child>,
+    /// Holds the agent and everything it starts (see job.rs). None if the job couldn't be made.
+    job: Option<Job>,
+}
+
+impl Agent {
+    /// Stop the agent and every process it started. Without a job, only the agent itself.
+    fn kill(&self) -> std::io::Result<()> {
+        let tree = self.job.as_ref().map(Job::kill);
+        let own = match self.child.lock() {
+            Ok(mut c) => c.kill(),
+            Err(_) => Err(std::io::Error::other("agent lock poisoned")),
+        };
+        // After the job is gone the agent is too, so its own kill may fail with "already exited".
+        match tree {
+            Some(Ok(())) => Ok(()),
+            _ => own,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -37,9 +56,7 @@ impl Agents {
             Err(_) => return,
         };
         for a in agents {
-            if let Ok(mut c) = a.child.lock() {
-                let _ = c.kill();
-            }
+            let _ = a.kill();
         }
     }
 }
@@ -50,6 +67,16 @@ impl Agents {
 pub struct Exited {
     code: i32,
     stderr: String,
+}
+
+/// One message from kiro-cli: a line of its output, or its exit. They share one channel because the
+/// frontend only keeps messages in order within a channel, so a separate exit channel could deliver
+/// the exit before the last (large) line.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AgentEvent {
+    Line(String),
+    Exit(Exited),
 }
 
 /// How much of kiro-cli's stderr is kept for the exit message.
@@ -79,14 +106,13 @@ fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn acp_start(
     app: AppHandle,
     state: State<'_, Agents>,
     engine: Option<String>,
     cwd: Option<String>,
-    on_message: Channel<String>,
-    on_exit: Channel<Exited>,
+    on_message: Channel<AgentEvent>,
 ) -> Result<Started, String> {
     let exe = find_program("kiro-cli").ok_or(
         "kiro-cli wasn't found on PATH. Install it from https://kiro.dev/cli/ and sign in with `kiro-cli login`.",
@@ -114,6 +140,8 @@ pub fn acp_start(
     }
 
     let mut child = cmd.spawn().map_err(err)?;
+    // Into the job straight away, before it can start anything of its own.
+    let job = Job::assign(&child).ok();
     // From here on the process is running: any failure must stop it, or it's left with no owner.
     let (Some(stdin), Some(stdout), Some(stderr)) = (child.stdin.take(), child.stdout.take(), child.stderr.take()) else {
         let _ = child.kill();
@@ -121,37 +149,40 @@ pub fn acp_start(
         return Err("kiro-cli started without its pipes".into());
     };
     let id = state.next_id.fetch_add(1, Ordering::Relaxed);
-    let agent = Arc::new(Agent { stdin: Mutex::new(stdin), child: Mutex::new(child) });
+    let agent = Arc::new(Agent { stdin: Mutex::new(stdin), child: Mutex::new(child), job });
     match state.procs.lock() {
         Ok(mut procs) => {
             procs.insert(id, agent);
         }
         Err(e) => {
+            let _ = agent.kill();
             if let Ok(mut c) = agent.child.lock() {
-                let _ = c.kill();
                 let _ = c.wait();
             }
             return Err(err(e));
         }
     }
 
-    let stderr = std::thread::spawn(move || stderr_tail(BufReader::new(stderr)));
+    let (stderr_tx, stderr_rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        read_lines(BufReader::new(stdout), MAX_LINE, |line| on_message.send(line).is_ok());
+        let _ = stderr_tx.send(stderr_tail(BufReader::new(stderr)));
+    });
+    std::thread::spawn(move || {
+        read_lines(BufReader::new(stdout), MAX_LINE, |line| on_message.send(AgentEvent::Line(line)).is_ok());
         // Stdout closed or reading failed. Kill before waiting: if the agent is still running (after
         // a read error), waiting alone would hang and nothing could stop it any more.
         let agent = app.state::<Agents>().procs.lock().ok().and_then(|mut p| p.remove(&id));
         let code = agent
             .and_then(|a| {
-                let mut c = a.child.lock().ok()?;
-                let _ = c.kill();
-                c.wait().ok()
+                let _ = a.kill(); // the whole tree, so nothing it started keeps the pipes open
+                a.child.lock().ok()?.wait().ok()
             })
             .and_then(|s| s.code())
             .unwrap_or(-1);
-        // The process is gone, so its stderr pipe has closed and this returns promptly.
-        let stderr = stderr.join().unwrap_or_default();
-        let _ = on_exit.send(Exited { code, stderr });
+        // The tree is gone, so the stderr pipe has closed and this returns promptly. The wait is capped
+        // in case something outside the job (or a job that couldn't be made) still holds it open.
+        let stderr = stderr_rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap_or_default();
+        let _ = on_message.send(AgentEvent::Exit(Exited { code, stderr }));
     });
 
     Ok(Started { id, cwd })
@@ -219,13 +250,13 @@ pub fn acp_send(state: State<'_, Agents>, id: u32, line: String) -> Result<(), S
 pub fn acp_stop(state: State<'_, Agents>, id: u32) -> Result<(), String> {
     let removed = state.procs.lock().map_err(err)?.remove(&id);
     if let Some(a) = removed {
-        a.child.lock().map_err(err)?.kill().map_err(err)?;
+        a.kill().map_err(err)?;
     }
     Ok(())
 }
 
 /// Called when the page loads, alongside `pty_reset`: agents from a previous page have nobody reading them.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn acp_reset(state: State<'_, Agents>) {
     state.kill_all();
 }

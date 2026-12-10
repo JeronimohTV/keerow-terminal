@@ -19,7 +19,7 @@ fn checked_url(url: &str) -> Result<&str, String> {
     Err(format!("Not a web link: {shown}{more}"))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn open_url(url: String) -> Result<(), String> {
     let url = checked_url(&url)?;
     #[cfg(windows)]

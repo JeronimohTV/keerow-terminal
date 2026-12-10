@@ -49,19 +49,21 @@ export class AcpClient {
 
   /** Starts kiro-cli acp. Returns the working directory the agent runs in. */
   async start(engine?: "v2" | "v3", cwd?: string): Promise<{ cwd: string }> {
-    const onMessage = new Channel<string>();
-    onMessage.onmessage = (line) => {
-      if (!this.stopped) this.receive(line);
-    };
-    const onExit = new Channel<{ code: number; stderr: string }>();
-    onExit.onmessage = ({ code, stderr }) => {
+    // kiro-cli's output lines and its exit share one channel, so the exit can't overtake the last line.
+    const onMessage = new Channel<{ line: string } | { exit: { code: number; stderr: string } }>();
+    onMessage.onmessage = (event) => {
+      if ("line" in event) {
+        if (!this.stopped) this.receive(event.line);
+        return;
+      }
+      const { code, stderr } = event.exit;
       this.agentId = null;
       if (this.stopped) return; // we killed it on purpose: not an exit the owner needs to handle
       for (const p of this.pending.values()) p.reject(new Error("Kiro CLI exited"));
       this.pending.clear();
       this.handlers.onExit?.(code, stderr);
     };
-    const started = await invoke<{ id: number; cwd: string }>("acp_start", { engine, cwd, onMessage, onExit });
+    const started = await invoke<{ id: number; cwd: string }>("acp_start", { engine, cwd, onMessage });
     const id = started.id;
     if (this.stopped) {
       // stop() ran while acp_start was in flight (the pane closed, or Kiro was restarted): this

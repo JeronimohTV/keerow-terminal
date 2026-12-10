@@ -53,7 +53,7 @@ pub fn start_dir(requested: Option<&str>) -> Result<PathBuf, String> {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn resolve_dir(base: Option<String>, path: String) -> Result<String, String> {
     checked_dir(base.as_deref(), &path).map(|p| p.display().to_string())
 }
@@ -62,19 +62,22 @@ const MAX_LISTED: usize = 500;
 
 /// Visible subfolders of `path`, sorted by name. Hidden and system folders are left out, like
 /// Explorer, and so are dot-folders (`.git`, `.cache`, …), which are tool config rather than places to work.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_dirs(path: String) -> Result<Vec<String>, String> {
     let dir = checked_dir(None, &path)?;
     let entries = std::fs::read_dir(&dir).map_err(|e| format!("Can't read {}: {e}", dir.display()))?;
     let mut names: Vec<String> = entries
         .filter_map(|e| e.ok())
-        // path().is_dir() follows symlinks and junctions (file_type() doesn't), so linked folders show.
-        // Hidden/system still comes from the entry itself, like Explorer.
-        .filter(|e| e.path().is_dir() && !is_hidden(e))
+        // The hidden check comes first: it uses the attributes read_dir already has, while is_dir()
+        // asks the disk again. path().is_dir() follows symlinks and junctions (file_type() doesn't),
+        // so linked folders show. Hidden/system still comes from the entry itself, like Explorer.
+        .filter(|e| !is_hidden(e) && e.path().is_dir())
         .filter_map(|e| e.file_name().into_string().ok())
+        // Stop once there are enough: a folder with 100,000 entries shouldn't be checked in full.
+        // NTFS lists names in order already, so the first ones found are the first ones by name.
+        .take(MAX_LISTED)
         .collect();
     names.sort_by_key(|n| n.to_lowercase());
-    names.truncate(MAX_LISTED);
     Ok(names)
 }
 

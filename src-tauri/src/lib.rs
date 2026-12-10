@@ -1,6 +1,7 @@
 mod acp;
 mod clipboard;
 mod dirs;
+mod job;
 mod links;
 mod pty;
 
