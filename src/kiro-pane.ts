@@ -1,7 +1,7 @@
 import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import { AcpClient, AcpError } from "./acp-client";
+import { AcpClient, AcpError, ClientStopped } from "./acp-client";
 import { buildBanner, buildKiroHeader } from "./banner";
 import { renderMarkdown, settledBoundary } from "./markdown";
 import { KiroState } from "./kiro/state";
@@ -46,6 +46,7 @@ const TOOL_STATUS: Record<string, string> = { pending: "○", in_progress: "◌"
 const IDLE_PLACEHOLDER = "Ask Kiro anything  ·  / for commands  ·  /quit to drop to a shell";
 /** How long an approval card ignores keys after it appears. */
 const PERM_KEY_GRACE_MS = 600;
+const SWITCH_WHILE_BUSY = "Wait for Kiro to finish (or press Esc) before switching conversation.";
 
 /**
  * Long-session limits. Past these, the oldest log blocks, activity entries (with the tool
@@ -144,7 +145,7 @@ export class KiroPane {
     this.info = new InfoPanel(
       info?.position ?? "left",
       this.state,
-      { onFolder: (p) => this.pickFolder(p), onBrowse: () => this.changeFolder(null), onChangedFile: (id) => this.revealTool(id) },
+      { onFolder: (p) => this.fromPanel(this.pickFolder(p)), onBrowse: () => this.fromPanel(this.changeFolder(null)), onChangedFile: (id) => this.revealTool(id) },
       info?.weather ?? true,
     );
     const hud = theme.layout.hud;
@@ -272,11 +273,12 @@ export class KiroPane {
 
   private async connect() {
     this.status("Starting Kiro CLI");
+    const client = this.client;
     try {
-      const { cwd } = await this.client.start(this.engine === "v2" ? "v2" : undefined, this.cwd || undefined);
+      const { cwd } = await client.start(this.engine === "v2" ? "v2" : undefined, this.cwd || undefined);
       this.cwd = cwd;
       this.state.cwd = cwd;
-      await this.client.request("initialize", {
+      await client.request("initialize", {
         protocolVersion: 1,
         // keerow-terminal doesn't serve files or terminals to the agent; Kiro uses its own tools.
         clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
@@ -284,6 +286,9 @@ export class KiroPane {
       });
       await this.startSession();
     } catch (e) {
+      // This client was stopped meanwhile (pane closed, Kiro restarted or engine switched): whoever
+      // stopped it has taken over, so there's nothing to report here.
+      if (e instanceof ClientStopped || client !== this.client || this.quitting) return;
       this.notice(e instanceof Error ? e.message : String(e), "error");
       this.status("Kiro CLI unavailable");
     }
@@ -494,8 +499,9 @@ export class KiroPane {
       setConfig: (id, value) => this.setConfig(id, value),
       request: (method, params) => this.client.request(method, params),
       prompt: (t) => this.prompt(t),
-      newSession: (p) => this.newSession(p),
-      loadSession: (id) => this.loadSession(id),
+      // Switching conversation mid-turn would mix the old turn's ending into the new log, so wait (as changeFolder does).
+      newSession: async (p) => (this.busy ? this.notice(SWITCH_WHILE_BUSY, "error") : this.newSession(p)),
+      loadSession: async (id) => (this.busy ? this.notice(SWITCH_WHILE_BUSY, "error") : this.loadSession(id)),
       setTitle: (t) => this.events.onTitle?.(t),
       changeFolder: (p) => this.changeFolder(p),
       lastResponses: (n) => this.responses.slice(-n).reverse(),
@@ -508,6 +514,11 @@ export class KiroPane {
   private async setConfig(configId: string, value: string) {
     const res = await this.client.request<any>("session/set_config_option", { sessionId: this.sessionId, configId, value });
     if (res?.configOptions) this.state.setConfigOptions(res.configOptions);
+  }
+
+  /** Info-panel clicks aren't awaited by anyone, so show their errors here instead of losing them. */
+  private fromPanel(work: Promise<unknown>) {
+    work.catch((e) => this.notice(e instanceof AcpError ? e.rpc.message : e instanceof Error ? e.message : String(e), "error"));
   }
 
   /**
@@ -546,9 +557,26 @@ export class KiroPane {
       return this.notice(String(e), "error");
     }
     if (dir.toLowerCase() === this.cwd.toLowerCase()) return this.notice(`Already working in ${dir}.`);
+    const previous = this.cwd;
     this.cwd = dir;
     this.state.cwd = dir;
-    await this.newSession();
+    try {
+      await this.newSession();
+    } catch (e) {
+      // Kiro couldn't start a conversation there. Go back to the old folder with a fresh
+      // conversation, so the pane isn't left with no session and a folder it can't use.
+      this.notice(`Couldn't start a conversation in ${dir}: ${e instanceof AcpError ? e.rpc.message : e instanceof Error ? e.message : String(e)}`, "error");
+      this.cwd = previous;
+      this.state.cwd = previous;
+      this.state.changed();
+      try {
+        await this.startSession();
+        this.notice(`Still working in ${previous}, in a new conversation.`);
+      } catch (e2) {
+        this.notice(`Couldn't start a conversation in ${previous} either: ${e2 instanceof Error ? e2.message : String(e2)}`, "error");
+      }
+      return;
+    }
     this.notice(`Working in ${dir}.`);
   }
 
@@ -605,7 +633,12 @@ export class KiroPane {
     // A stopped client ignores its process's exit, so the old engine dying can't drop this pane to a shell.
     this.client.stop();
     this.engine = engine;
-    this.sessionId = null;
+    // The stopped client never settles its pending requests, so a session/load or session/new in
+    // flight never reaches its finally: clear its flags here, and leave the old session for good.
+    this.replaying = false;
+    this.starting = false;
+    this.retireSession();
+    this.setBusy(false);
     this.state.reset();
     this.agentCommands = [];
     this.client = this.makeClient();
@@ -672,6 +705,11 @@ export class KiroPane {
     this.client.stop();
     this.client = this.makeClient();
     this.setBusy(false);
+    // Same for a session/load or session/new in flight. The old session id belongs to the stopped
+    // process: until connect() makes a new one, a prompt must not be sent to the new process with it.
+    this.replaying = false;
+    this.starting = false;
+    this.retireSession();
     this.state.reset();
     this.agentCommands = [];
     this.notice("Restarted Kiro CLI. This is a new conversation; the stuck one may still be listed in /sessions.");
@@ -697,7 +735,11 @@ export class KiroPane {
   // ── Agent → app ───────────────────────
 
   private retireSession() {
-    if (this.sessionId) this.retired.add(this.sessionId);
+    if (this.sessionId) {
+      // Leaving mid-turn: tell Kiro to stop that turn, so it doesn't carry on (or ask for approvals) unseen.
+      if (this.busy && this.client.running) this.client.notify("session/cancel", { sessionId: this.sessionId });
+      this.retired.add(this.sessionId);
+    }
     this.sessionId = null;
   }
 
@@ -945,6 +987,9 @@ export class KiroPane {
 
   private async onRequest(method: string, params: any): Promise<unknown> {
     if (method === "session/request_permission") {
+      // A session we've left (/clear, /cd, a resume, a folder click) can still ask: never show its
+      // card, as approving would run a tool from a conversation that's no longer on screen.
+      if (!this.isCurrent(params?.sessionId)) return { outcome: { outcome: "cancelled" } };
       const optionId = await this.askPermission(params);
       return { outcome: optionId ? { outcome: "selected", optionId } : { outcome: "cancelled" } };
     }
@@ -1010,9 +1055,10 @@ export class KiroPane {
         resolve(value);
       };
       open.add(cancel);
-      // An approval card takes focus so its number keys work, but keys pressed in the first
-      // moment are ignored: they were meant for the prompt, and must never approve a tool.
-      const armedAt = kind === "perm" ? performance.now() + PERM_KEY_GRACE_MS : 0;
+      // An approval card takes focus so its number keys work, but it only starts listening once
+      // the user has stopped typing for a moment: keys before that were meant for the prompt, and
+      // must never approve a tool. Every such key goes on to the prompt and restarts the wait.
+      let armedAt = kind === "perm" ? performance.now() + PERM_KEY_GRACE_MS : 0;
       const armed = () => performance.now() >= armedAt;
       options.forEach((opt, i) => {
         const b = el("button", `card-btn ${opt.tone ?? ""}${opt.current ? " current" : ""}`);
@@ -1037,12 +1083,23 @@ export class KiroPane {
           this.cancel();
           return;
         }
+        // Other shortcuts (Ctrl+Shift+T, Alt+Arrow, ...) are never an answer.
+        if (e.ctrlKey || e.altKey || e.metaKey) return;
+        const opt = options[Number(e.key) - 1];
+        if (kind === "perm" && (!armed() || e.repeat || !opt)) {
+          // Still typing (or a held key): the text belongs in the prompt, and the card waits again.
+          armedAt = performance.now() + PERM_KEY_GRACE_MS;
+          if ([...e.key].length === 1 || e.key === "Backspace") {
+            e.preventDefault();
+            this.typeIntoPrompt(e.key);
+          } else if (e.key === "Enter" || e.key === " ") e.preventDefault();
+          return;
+        }
         if (!armed()) {
           e.preventDefault();
           return;
         }
-        const opt = options[Number(e.key) - 1];
-        if (opt) {
+        if (opt && !e.repeat) {
           e.preventDefault();
           done(opt.value, opt.label);
         } else if (e.key === "Escape" && kind === "choice") {
@@ -1058,6 +1115,17 @@ export class KiroPane {
   }
 
   // ── Log helpers ───────────────────────
+
+  /** Put a key typed on an approval card into the prompt, at its caret, without moving focus off the card. */
+  private typeIntoPrompt(key: string) {
+    const i = this.input;
+    const { selectionStart: s, selectionEnd: end } = i;
+    if (key === "Backspace") {
+      if (s === end && s > 0) i.setRangeText("", s - 1, s, "end");
+      else if (s !== end) i.setRangeText("", s, end, "end");
+    } else i.setRangeText(key, s, end, "end");
+    i.dispatchEvent(new Event("input", { bubbles: true }));
+  }
 
   private notice(text: string, kind: "info" | "error" = "info") {
     this.log.append(el("div", `notice ${kind}`, text));

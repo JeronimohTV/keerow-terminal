@@ -30,6 +30,13 @@ export interface AcpHandlers {
 /** How long a request (other than a prompt turn) waits for Kiro's answer. */
 const REQUEST_TIMEOUT_MS = 120_000;
 
+/** Thrown by start() when the client was stopped before kiro-cli came up. Not an error to show. */
+export class ClientStopped extends Error {
+  constructor() {
+    super("Kiro CLI was stopped while starting");
+  }
+}
+
 export class AcpClient {
   private agentId: number | null = null;
   private nextId = 1;
@@ -56,6 +63,12 @@ export class AcpClient {
     };
     const started = await invoke<{ id: number; cwd: string }>("acp_start", { engine, cwd, onMessage, onExit });
     const id = started.id;
+    if (this.stopped) {
+      // stop() ran while acp_start was in flight (the pane closed, or Kiro was restarted): this
+      // process belongs to nobody now, so kill it instead of leaving it running unseen.
+      invoke("acp_stop", { id }).catch(() => {});
+      throw new ClientStopped();
+    }
     this.agentId = id;
     return { cwd: started.cwd };
   }

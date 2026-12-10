@@ -70,6 +70,8 @@ Workspace.create($("#workspace"), $("#tabs"), theme, {
   });
 
 const win = getCurrentWindow();
+// Clicking these must not take keyboard focus from the active pane (Enter would then press the button again).
+for (const id of ["#btn-min", "#btn-max", "#btn-close"]) $(id).addEventListener("mousedown", (e) => e.preventDefault());
 $("#btn-min").addEventListener("click", () => win.minimize());
 $("#btn-max").addEventListener("click", () => win.toggleMaximize());
 $("#btn-close").addEventListener("click", () => win.close());

@@ -323,9 +323,10 @@ export class Workspace {
     if (tab === this.current) next.pane.focus();
   }
 
-  focusDirection(dir: "left" | "right" | "up" | "down") {
+  /** Move focus to the nearest pane in that direction. False when there is none, so the key can go to the shell. */
+  focusDirection(dir: "left" | "right" | "up" | "down"): boolean {
     const tab = this.current;
-    if (!tab) return;
+    if (!tab) return false;
     const from = tab.active.el.getBoundingClientRect();
     const cx = from.left + from.width / 2;
     const cy = from.top + from.height / 2;
@@ -343,10 +344,10 @@ export class Workspace {
       const d = Math.hypot(r.left + r.width / 2 - cx, r.top + r.height / 2 - cy);
       if (d < bestDist) [best, bestDist] = [leaf, d];
     }
-    if (best) {
-      this.setActive(best);
-      best.pane.focus();
-    }
+    if (!best) return false;
+    this.setActive(best);
+    best.pane.focus();
+    return true;
   }
 
   // ── Tabs ──────────────────────────────
@@ -374,6 +375,8 @@ export class Workspace {
     });
     button.addEventListener("click", () => this.activateTab(tab));
     button.addEventListener("auxclick", (e) => e.button === 1 && this.closeTab(tab));
+    // Keep focus in the active pane: a click on the close button would otherwise focus it, and removing a background tab then drops focus to the page.
+    close.addEventListener("mousedown", (e) => e.preventDefault());
     close.addEventListener("click", (e) => {
       e.stopPropagation();
       this.closeTab(tab);
@@ -420,10 +423,12 @@ export class Workspace {
     if (this.current === tab) this.activateTab(this.tabs[Math.min(i, this.tabs.length - 1)]);
   }
 
-  private cycleTab(step: number) {
-    if (!this.current || this.tabs.length < 2) return;
+  /** Switch to the next or previous tab. False when there is only one, so the key can go to the shell. */
+  private cycleTab(step: number): boolean {
+    if (!this.current || this.tabs.length < 2) return false;
     const i = this.tabs.indexOf(this.current);
     this.activateTab(this.tabs[(i + step + this.tabs.length) % this.tabs.length]);
+    return true;
   }
 
   // ── Keys ──────────────────────────────
@@ -454,14 +459,14 @@ export class Workspace {
     switch (action) {
       case "newTab": this.newTab(); return true;
       case "closePane": if (this.current) this.closeLeaf(this.current.active); return true;
-      case "nextTab": this.cycleTab(1); return true;
-      case "prevTab": this.cycleTab(-1); return true;
+      case "nextTab": return this.cycleTab(1);
+      case "prevTab": return this.cycleTab(-1);
       case "splitRight": this.splitActive("row"); return true;
       case "splitDown": this.splitActive("column"); return true;
-      case "focusLeft": this.focusDirection("left"); return true;
-      case "focusRight": this.focusDirection("right"); return true;
-      case "focusUp": this.focusDirection("up"); return true;
-      case "focusDown": this.focusDirection("down"); return true;
+      case "focusLeft": return this.focusDirection("left");
+      case "focusRight": return this.focusDirection("right");
+      case "focusUp": return this.focusDirection("up");
+      case "focusDown": return this.focusDirection("down");
     }
     return false;
   }
