@@ -373,7 +373,7 @@ export class KiroPane {
         this.cancel();
       } else if (e.ctrlKey && e.key.toLowerCase() === "d" && !this.input.value) {
         e.preventDefault();
-        this.quit();
+        if (!this.busy) this.quit();
       }
     });
     // Clicking empty space in the log focuses the input, but don't steal a text selection.
@@ -837,6 +837,7 @@ export class KiroPane {
   }
 
   private selectionWait = false;
+  private selectionCheck: (() => void) | null = null;
   /** Retry a deferred tail render once the selection is gone. */
   private queueRenderOnSelectionEnd() {
     if (this.selectionWait) return;
@@ -846,10 +847,12 @@ export class KiroPane {
       const tail = this.agentMsg?.tail;
       if (!tail || !sel || sel.isCollapsed || !(tail.contains(sel.anchorNode) || tail.contains(sel.focusNode))) {
         document.removeEventListener("selectionchange", check);
+        this.selectionCheck = null;
         this.selectionWait = false;
         this.queueRender();
       }
     };
+    this.selectionCheck = check;
     document.addEventListener("selectionchange", check);
   }
 
@@ -1024,6 +1027,14 @@ export class KiroPane {
       card.tabIndex = -1;
       card.addEventListener("keydown", (e) => {
         if (answered) return;
+        // Esc or Ctrl+C on an approval card stops the turn, as in the prompt box. They can't approve
+        // anything, so they work even during the grace period.
+        const stop = e.key === "Escape" || (e.ctrlKey && !e.altKey && !e.metaKey && e.key.toLowerCase() === "c" && !window.getSelection()?.toString());
+        if (kind === "perm" && stop) {
+          e.preventDefault();
+          this.cancel();
+          return;
+        }
         if (!armed()) {
           e.preventDefault();
           return;
@@ -1084,6 +1095,8 @@ export class KiroPane {
     this.inputObserver?.disconnect();
     this.banner?.dispose();
     window.clearTimeout(this.cancelTimer);
+    if (this.selectionCheck) document.removeEventListener("selectionchange", this.selectionCheck);
+    this.selectionCheck = null;
     this.client.stop();
     this.root.remove();
   }

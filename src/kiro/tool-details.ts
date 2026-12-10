@@ -38,11 +38,14 @@ const KIND_LABEL: Record<string, string> = {
   think: "Think",
 };
 
-/** Input fields shown elsewhere on the card (or too noisy to list). */
-const SHOWN_FIELDS = new Set(["command", "path", "file_path", "filePath", "text", "content", "oldStr", "newStr", "old_str", "new_str", "oldText", "newText", "cwd"]);
 const MAX_PREVIEW_LINES = 40;
 
 const str = (v: unknown) => (typeof v === "string" ? v : undefined);
+/** The first of `keys` whose value in `input` is a string, with its key. */
+const pickStr = (input: Record<string, unknown>, keys: string[]): [string, string] | undefined => {
+  for (const k of keys) if (typeof input[k] === "string") return [k, input[k] as string];
+  return undefined;
+};
 
 function diffBlock(oldText: string, newText: string): HTMLElement {
   const pre = el("pre", "td-diff");
@@ -61,32 +64,52 @@ function diffBlock(oldText: string, newText: string): HTMLElement {
 export function renderToolDetails(info: ToolInfo): HTMLElement {
   const box = el("div", "tool-details");
   const input = info.rawInput ?? {};
+  /** Input keys the card draws itself; only these are left out of "Other inputs". */
+  const shown = new Set<string>();
 
   if (info.kind) box.append(el("div", "td-kind", KIND_LABEL[info.kind] ?? info.kind));
 
   const command = str(input.command);
   if (command) {
+    shown.add("command");
     const cwd = str(input.cwd);
-    if (cwd) box.append(el("div", "td-path", `in ${cwd}`));
+    if (cwd) {
+      shown.add("cwd");
+      box.append(el("div", "td-path", `in ${cwd}`));
+    }
     box.append(el("pre", "td-command", command));
   }
 
   const paths = new Set<string>();
   for (const loc of info.locations ?? []) paths.add(loc.line ? `${loc.path}:${loc.line}` : loc.path);
-  for (const key of ["path", "file_path", "filePath"]) if (str(input[key])) paths.add(str(input[key])!);
+  for (const key of ["path", "file_path", "filePath"]) {
+    if (str(input[key])) {
+      paths.add(str(input[key])!);
+      shown.add(key);
+    }
+  }
   for (const p of paths) box.append(el("div", "td-path", p));
 
   // The change: Kiro's own diff if it sent one, otherwise from the tool's input.
   const diff = info.content?.find((c) => c?.type === "diff");
-  const oldStr = str(input.oldStr) ?? str(input.old_str) ?? str(input.oldText);
-  const newStr = str(input.newStr) ?? str(input.new_str) ?? str(input.newText);
-  const written = str(input.text) ?? str(input.content);
-  if (diff && typeof diff.newText === "string") box.append(diffBlock(diff.oldText ?? "", diff.newText));
-  else if (newStr !== undefined) box.append(diffBlock(oldStr ?? "", newStr));
-  else if (written !== undefined) box.append(diffBlock("", written));
+  const oldPick = pickStr(input, ["oldStr", "old_str", "oldText"]);
+  const newPick = pickStr(input, ["newStr", "new_str", "newText"]);
+  const writtenPick = pickStr(input, ["text", "content"]);
+  if (diff && typeof diff.newText === "string") {
+    box.append(diffBlock(diff.oldText ?? "", diff.newText));
+    // Kiro's diff stands for the change, so the input's own copy of it isn't repeated.
+    for (const p of [oldPick, newPick, writtenPick]) if (p) shown.add(p[0]);
+  } else if (newPick) {
+    box.append(diffBlock(oldPick?.[1] ?? "", newPick[1]));
+    shown.add(newPick[0]);
+    if (oldPick) shown.add(oldPick[0]);
+  } else if (writtenPick) {
+    box.append(diffBlock("", writtenPick[1]));
+    shown.add(writtenPick[0]);
+  }
 
   // Anything else the tool was given, so nothing is hidden.
-  const rest = Object.entries(input).filter(([k]) => !SHOWN_FIELDS.has(k));
+  const rest = Object.entries(input).filter(([k]) => !shown.has(k));
   if (rest.length) {
     const more = document.createElement("details");
     more.className = "td-more";

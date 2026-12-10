@@ -77,14 +77,37 @@ export class PromptEditor {
 
   // ── History ──
 
+  /** True when the caret sits on the top row as drawn, so Up has nowhere to go in the text. */
   private caretOnFirstLine() {
     const { selectionStart: s, selectionEnd: end, value } = this.input;
-    return s === end && !value.slice(0, s).includes("\n");
+    if (s !== end) return false;
+    const before = value.slice(0, s);
+    return !before.includes("\n") && this.visualRows(before) === 1;
   }
 
+  /** True when the caret sits on the bottom row as drawn, so Down has nowhere to go in the text. */
   private caretOnLastLine() {
     const { selectionStart: s, selectionEnd: end, value } = this.input;
-    return s === end && !value.slice(end).includes("\n");
+    if (s !== end) return false;
+    return !value.slice(end).includes("\n") && this.visualRows(value.slice(0, s)) === this.visualRows(value);
+  }
+
+  /** How many rows `text` takes in the box once long lines wrap, measured in a hidden copy of it. */
+  private visualRows(text: string): number {
+    const cs = getComputedStyle(this.input);
+    const probe = document.createElement("div");
+    probe.style.cssText = "position:absolute;visibility:hidden;left:-9999px;top:0;white-space:pre-wrap;overflow-wrap:break-word;";
+    for (const p of ["fontFamily", "fontSize", "fontWeight", "letterSpacing", "lineHeight", "tabSize", "wordBreak", "boxSizing", "paddingLeft", "paddingRight", "borderLeftWidth", "borderRightWidth"] as const) {
+      probe.style[p] = cs[p];
+    }
+    probe.style.width = `${this.input.clientWidth + parseFloat(cs.borderLeftWidth) + parseFloat(cs.borderRightWidth)}px`;
+    document.body.append(probe);
+    probe.textContent = "x";
+    const row = probe.offsetHeight || 1;
+    probe.textContent = `${text}\u200b`; // the extra character makes a trailing newline count as a row
+    const rows = Math.max(1, Math.round(probe.offsetHeight / row));
+    probe.remove();
+    return rows;
   }
 
   /** One step back (1) or forward (-1). Going past the oldest entry stays put. */
@@ -128,6 +151,8 @@ export class PromptEditor {
     const prev = value[s - 1] ?? "";
     // A quote straight after a letter or digit is an apostrophe or a closing quote (don't, "word"), not an opener.
     if (QUOTES.has(ch) && /[\p{L}\p{N}_]/u.test(prev)) return false;
+    // Same for a quote straight after the same quote: ``` and """ stay three, not four.
+    if (QUOTES.has(ch) && prev === ch) return false;
     // Only pair up before a space, the end, or another closer, so typing in front of a word stays plain.
     if (next && !/\s/.test(next) && !CLOSERS.has(next)) return false;
     document.execCommand("insertText", false, ch + close);

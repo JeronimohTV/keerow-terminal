@@ -15,10 +15,10 @@ function inline(text: string): string {
   // them (common in URLs) aren't turned into <em>, and a link's label can't hold another link.
   const held: string[] = [];
   const hold = (html: string) => `\u0000${held.push(html) - 1}\u0000`;
-  let s = escape(text).replace(/`([^`]+)`/g, (_, c) => hold(`<code>${c}</code>`));
+  let s = escape(text.replace(/\u0000/g, "")).replace(/`([^`]+)`/g, (_, c) => hold(`<code>${c}</code>`));
   // [label](href). The href may contain one level of balanced parentheses, e.g. Wikipedia links.
   s = s.replace(/\[([^\]]+)\]\(((?:[^()\s]|\([^()\s]*\))+)\)/g, (_, label, href) => hold(link(href, label)));
-  s = s.replace(/(^|[\s(]|&#39;|&quot;)(https?:\/\/(?:(?!&lt;|&gt;|&quot;)[^\s<])+)/g, (_, pre, url) => {
+  s = s.replace(/(^|[\s(]|&#39;|&quot;)(https?:\/\/(?:(?!&lt;|&gt;|&quot;)[^\s<\u0000])+)/g, (_, pre, url) => {
     const [body, tail] = trimUrl(url);
     return `${pre}${hold(link(body, body))}${tail}`;
   });
@@ -27,7 +27,9 @@ function inline(text: string): string {
     .replace(/(^|[^\w*])\*(?!\s)(.+?)\*(?!\w)/g, "$1<em>$2</em>")
     .replace(/(^|[^\w])_(?!\s)(.+?)_(?!\w)/g, "$1<em>$2</em>");
   // Placeholders can nest (a code span inside a link label), so restore until none are left.
-  while (/\u0000\d+\u0000/.test(s)) s = s.replace(/\u0000(\d+)\u0000/g, (_, i) => held[Number(i)]);
+  // The text has no NULs of its own (stripped above), so every placeholder is ours; the pass count is only a backstop.
+  for (let pass = 0; pass <= held.length && /\u0000\d+\u0000/.test(s); pass++)
+    s = s.replace(/\u0000(\d+)\u0000/g, (_, i) => held[Number(i)]);
   return s;
 }
 
@@ -104,7 +106,7 @@ function tableCells(line: string): string[] {
 
 /** Column alignments from a separator row like `| :--- | :---: | ---: |`, or null if it isn't one. */
 function tableAlign(line: string): Align[] | null {
-  if (!line.includes("-") || !/^[\s|:-]+$/.test(line)) return null;
+  if (!line.includes("-") || !line.includes("|") || !/^[\s|:-]+$/.test(line)) return null;
   const cells = tableCells(line);
   if (!cells.length || !cells.every((c) => /^:?-+:?$/.test(c))) return null;
   return cells.map((c) => (c.startsWith(":") && c.endsWith(":") ? "center" : c.endsWith(":") ? "right" : c.startsWith(":") ? "left" : ""));
@@ -131,6 +133,8 @@ interface ListNode {
   ordered: boolean;
   indent: number;
   items: ListItem[];
+  /** The number the first item of an ordered list was written with, so a list split by a blank line or a code block keeps counting. */
+  start?: number;
 }
 
 const indentOf = (s: string) => s.replace(/\t/g, "    ").length;
@@ -138,7 +142,8 @@ const indentOf = (s: string) => s.replace(/\t/g, "    ").length;
 function renderList(list: ListNode): string {
   const tag = list.ordered ? "ol" : "ul";
   const items = list.items.map((it) => `<li>${it.lines.map(inline).join("<br>")}${it.children.map(renderList).join("")}</li>`);
-  return `<${tag}>${items.join("")}</${tag}>`;
+  const start = list.ordered && list.start !== undefined && list.start !== 1 ? ` start="${list.start}"` : "";
+  return `<${tag}${start}>${items.join("")}</${tag}>`;
 }
 
 export function renderMarkdown(src: string): string {
@@ -160,12 +165,13 @@ export function renderMarkdown(src: string): string {
     flushPara();
     flushList();
   };
-  const addItem = (indent: number, ordered: boolean, text: string) => {
+  const addItem = (indent: number, ordered: boolean, text: string, num?: number) => {
+    const fresh = (): ListNode => ({ ordered, indent, items: [], start: ordered ? num : undefined });
     while (stack.length > 1 && indent < stack[stack.length - 1].indent) stack.pop();
     let top = stack[stack.length - 1];
     if (top && indent > top.indent && top.items.length) {
       // Deeper than the current list: a new list inside its last item.
-      const child: ListNode = { ordered, indent, items: [] };
+      const child = fresh();
       top.items[top.items.length - 1].children.push(child);
       stack.push(child);
       top = child;
@@ -173,13 +179,13 @@ export function renderMarkdown(src: string): string {
       if (stack.length <= 1) {
         // A new top-level list (or the kind changed at the top level).
         flushList();
-        top = { ordered, indent, items: [] };
+        top = fresh();
         stack = [top];
       } else {
         // The kind changed inside a nested list: a sibling list in the same parent item.
         stack.pop();
         const parent = stack[stack.length - 1];
-        top = { ordered, indent, items: [] };
+        top = fresh();
         parent.items[parent.items.length - 1].children.push(top);
         stack.push(top);
       }
@@ -205,7 +211,7 @@ export function renderMarkdown(src: string): string {
       const header = tableCells(line);
       const rows: string[][] = [];
       i += 1; // the separator
-      while (i + 1 < lines.length && lines[i + 1].includes("|") && lines[i + 1].trim()) rows.push(tableCells(lines[++i]));
+      while (i + 1 < lines.length && lines[i + 1].includes("|") && lines[i + 1].trim() && !fenceOpen(lines[i + 1])) rows.push(tableCells(lines[++i]));
       out.push(renderTable(header, align, rows));
       continue;
     }
@@ -219,7 +225,7 @@ export function renderMarkdown(src: string): string {
       out.push("<hr>");
     } else if (item) {
       flushPara();
-      addItem(indentOf(item[1]), /\d/.test(item[2]), item[3]);
+      addItem(indentOf(item[1]), /\d/.test(item[2]), item[3], /\d/.test(item[2]) ? parseInt(item[2], 10) : undefined);
     } else if (/^\s*>\s?/.test(line)) {
       flush();
       out.push(`<blockquote>${inline(line.replace(/^\s*>\s?/, ""))}</blockquote>`);
