@@ -137,6 +137,7 @@ export class AcpClient {
     }
     // JSON-RPC messages are objects; anything else (`123`, `null`, an array) is noise too.
     if (typeof msg !== "object" || msg === null || Array.isArray(msg)) return;
+    if ("method" in msg && typeof msg.method !== "string") return; // a method must be a name
     if ("method" in msg && "id" in msg) {
       this.answer(msg.id, msg.method, msg.params);
     } else if ("method" in msg) {

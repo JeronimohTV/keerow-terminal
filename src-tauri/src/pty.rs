@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -173,10 +173,51 @@ fn detect_profiles() -> Vec<Profile> {
     if let Some(bash) = git_bash() {
         add("git-bash", "Git Bash", bash, ShellKind::Bash);
     }
-    if let Some(wsl) = find_on_path("wsl.exe") {
+    if let Some(wsl) = find_on_path("wsl.exe")
+        && wsl_has_a_distro(&wsl)
+    {
         add("wsl", "WSL", wsl, ShellKind::Wsl);
     }
     list
+}
+
+/// Whether WSL is installed with at least one Linux distro. `wsl.exe` ships with Windows even
+/// without WSL, and then only prints how to install it, so it's only offered when `wsl -l -q` lists
+/// something. Asked once per run (profiles are looked up on every spawn). The first call can take a
+/// few seconds while WSL's service starts; past 3 s it's taken as installed.
+fn wsl_has_a_distro(wsl: &Path) -> bool {
+    static ANSWER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ANSWER.get_or_init(|| {
+        let mut cmd = std::process::Command::new(wsl);
+        cmd.args(["-l", "-q"]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        let Ok(mut child) = cmd.spawn() else { return false };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    let mut out = Vec::new();
+                    if let Some(mut s) = child.stdout.take() {
+                        let _ = s.read_to_end(&mut out);
+                    }
+                    // The list is UTF-16; any letter or digit in it means a distro is there.
+                    return status.success() && out.iter().any(|b| b.is_ascii_alphanumeric());
+                }
+                Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(std::time::Duration::from_millis(20)),
+                Ok(None) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return true; // slow to answer: WSL is there, starting up
+                }
+                Err(_) => return false,
+            }
+        }
+    })
 }
 
 /// The Windows build number (e.g. 26100), or 0 when unknown. xterm.js needs it to know whether
@@ -220,7 +261,7 @@ pub fn pty_profiles() -> Vec<Profile> {
     detect_profiles()
 }
 
-/// Called when the page loads. After a reload (dev hot reload, F5) the old page's shells
+/// Called when the page loads. After a reload (a dev hot reload; F5 is off) the old page's shells
 /// have nobody reading them, so close them. One window means this can't hit live panes.
 #[tauri::command(async)]
 pub fn pty_reset(state: State<'_, Ptys>) {

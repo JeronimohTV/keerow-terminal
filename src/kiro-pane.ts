@@ -282,7 +282,7 @@ export class KiroPane {
         protocolVersion: 1,
         // keerow-terminal doesn't serve files or terminals to the agent; Kiro uses its own tools.
         clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-        clientInfo: { name: "keerow-terminal", version: await getVersion() },
+        clientInfo: { name: "keerow-terminal", version: await getVersion().catch(() => "unknown") }, // never a reason not to connect
       });
       await this.startSession();
     } catch (e) {
@@ -361,7 +361,8 @@ export class KiroPane {
         e.preventDefault();
         return;
       }
-      if (e.key === "Enter" && !e.shiftKey) {
+      if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+        // (Enter while an IME is composing confirms the character instead of sending.)
         e.preventDefault();
         const text = this.input.value;
         if (!text.trim() || (this.busy && !isQuit(text))) return;
@@ -392,7 +393,8 @@ export class KiroPane {
     const cmd = text.trim();
     if (QUIT_WORDS.has(cmd.toLowerCase())) return this.quit();
     if (cmd === "kiro-cli --v2" || cmd === "kiro-cli --v3") return this.switchEngine(cmd.endsWith("v2") ? "v2" : "v3");
-    if (cmd.startsWith("/")) return this.runSlash(cmd);
+    // Only a "/" as the very first character is a command, so " /some/path" goes to Kiro as text.
+    if (text.startsWith("/")) return this.runSlash(cmd);
     this.prompt(text);
   }
 
@@ -477,7 +479,7 @@ export class KiroPane {
     // Commands Kiro advertises (custom agents, steering, prompts) are sent as prompt text, as ACP expects.
     if (advertised) return this.prompt(text.trim());
     if (builtin) return this.notice(UNAVAILABLE_MESSAGE(builtin.name));
-    this.notice(`Unknown command /${name}. Type / to see the commands.`, "error");
+    this.notice(`Unknown command /${name}. Type / to see the commands, or start with a space to send it to Kiro as text.`, "error");
   }
 
   private commandContext(sink?: (n: Node) => void): CommandContext {
@@ -929,6 +931,11 @@ export class KiroPane {
   }
 
   private toolCall(u: any) {
+    // The same id again (Kiro re-announcing a call) updates its row instead of adding a second one.
+    if (this.tools.get(u.toolCallId)?.isConnected) {
+      this.toolUpdate(u);
+      return;
+    }
     this.closeAgentMsg(); // text after a tool call starts a new message block
     this.userMsg = null;
     this.endThought();

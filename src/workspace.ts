@@ -209,7 +209,7 @@ export class Workspace {
         onFocus: () => this.setActive(leaf),
         onOpenKiro: (dir) => this.shellToKiro(leaf, dir),
         onSpawnFailed: () => {
-          leaf.shell = "Not started";
+          leaf.shell = this.profileName(leaf); // "Windows PowerShell · exited", not "Not started · exited"
           leaf.running = false;
           this.refresh(leaf);
         },
@@ -229,6 +229,8 @@ export class Workspace {
   private onPaneExit(leaf: Leaf, code: number) {
     if (leaf.closed) return;
     leaf.running = false;
+    // A shell that died before it finished starting never reported its name: use the profile's.
+    if (!leaf.shell) leaf.shell = this.profileName(leaf);
     const lastPane = this.tabs.length === 1 && leaf.tab.root === leaf;
     if (code === 0 && !lastPane) this.closeLeaf(leaf);
     else {
@@ -243,6 +245,10 @@ export class Workspace {
     leaf.tab.active = leaf;
     leaf.el.classList.add("active");
     this.refresh(leaf);
+  }
+
+  private profileName(leaf: Leaf) {
+    return this.profiles.find((p) => p.id === leaf.profile)?.name ?? "Shell";
   }
 
   private refresh(leaf: Leaf) {
@@ -305,6 +311,7 @@ export class Workspace {
 
   private wireDivider(split: Split, divider: HTMLElement) {
     divider.addEventListener("pointerdown", (down) => {
+      if (down.button !== 0) return; // only the main button drags
       down.preventDefault();
       divider.setPointerCapture(down.pointerId);
       const move = (e: PointerEvent) => {

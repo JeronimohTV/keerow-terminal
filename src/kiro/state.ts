@@ -31,6 +31,28 @@ export const POLICY_PRESETS: Record<string, string> = {
   "approve-for-me": "Approve for me",
 };
 
+/**
+ * One key per file for the changed-files list. A relative path is resolved against the working
+ * folder, so `src/a.ts` and `C:\proj\src\a.ts` are the same entry; `\` and `/` are the same, and
+ * `.`/`..` are folded. Only Windows paths (with a drive letter, or UNC) compare case-insensitively:
+ * in WSL, `/home/me/A.txt` and `/home/me/a.txt` are different files.
+ */
+export function fileKey(path: string, cwd: string): string {
+  const slashed = (p: string) => p.replace(/\\/g, "/");
+  let p = slashed(path);
+  const absolute = /^[a-z]:\//i.test(p) || p.startsWith("/");
+  if (!absolute && cwd) p = `${slashed(cwd).replace(/\/+$/, "")}/${p}`;
+  const [first, ...rest] = p.split("/");
+  const parts: string[] = [];
+  for (const part of rest) {
+    if (part === "" || part === ".") continue;
+    if (part === "..") parts.pop();
+    else parts.push(part);
+  }
+  const key = `${p.startsWith("//") ? "/" : ""}${first}/${parts.join("/")}`; // a UNC path keeps its "//"
+  return /^[a-z]:\//i.test(key) || key.startsWith("//") ? key.toLowerCase() : key;
+}
+
 export class KiroState {
   /** The folder this Kiro session works in. */
   cwd = "";
@@ -74,7 +96,7 @@ export class KiroState {
 
   /** Record a finished tool call's file change. A file created then edited stays "created". */
   addFileChange(c: { path: string; change: string; added: number; removed: number }, toolCallId: string) {
-    const key = c.path.replace(/\\/g, "/").toLowerCase(); // C:/x and C:\x are the same file
+    const key = fileKey(c.path, this.cwd);
     const prev = this.changedFiles.get(key);
     this.changedFiles.delete(key); // re-insert so the most recent change sorts last
     this.changedFiles.set(key, {

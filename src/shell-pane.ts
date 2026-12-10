@@ -255,7 +255,7 @@ export class ShellPane implements Pane {
 
   private async paste() {
     const text = await invoke<string>("clipboard_read").catch(() => "");
-    if (text) this.term.paste(text);
+    if (text && !this.disposed) this.term.paste(text); // the pane may have closed while the clipboard was read
   }
 
   /** Windows Terminal-style keys: Ctrl+C copies when text is selected, otherwise it interrupts. */

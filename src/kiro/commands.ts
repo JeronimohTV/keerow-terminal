@@ -168,9 +168,10 @@ export const BUILTIN_COMMANDS: SlashCommand[] = [
     args: "new [prompt] | resume",
     description: "Start a new conversation or resume one",
     run: async (ctx, a) => {
-      const [sub, ...rest] = a.trim().split(/\s+/);
+      // The prompt after "new" is kept as typed, newlines included.
+      const [, sub, rest] = /^(\S*)\s*([\s\S]*)$/.exec(a.trim())!;
       if (sub === "resume") return BUILTIN_COMMANDS.find((c) => c.name === "sessions")!.run!(ctx, "");
-      if (!sub || sub === "new") return ctx.newSession(rest.join(" ") || undefined);
+      if (!sub || sub === "new") return ctx.newSession(rest || undefined);
       ctx.error("Use /chat new [prompt] or /chat resume.");
     },
   },
@@ -231,9 +232,14 @@ export const BUILTIN_COMMANDS: SlashCommand[] = [
     args: "[n]",
     description: "Copy the latest response (or the Nth latest)",
     run: async (ctx, a) => {
-      const n = Math.max(1, Number(a.trim()) || 1);
+      const arg = a.trim();
+      if (arg && !/^[1-9]\d*$/.test(arg)) return ctx.error("Use /copy, or /copy N with N a whole number (2 is the response before the latest).");
+      const n = arg ? Number(arg) : 1;
       const text = ctx.lastResponses(n)[n - 1];
-      if (!text) return ctx.error("Nothing to copy yet.");
+      if (!text) {
+        const have = ctx.lastResponses(Infinity).length;
+        return ctx.error(have ? `There ${have === 1 ? "is only 1 response" : `are only ${have} responses`} so far.` : "Nothing to copy yet.");
+      }
       await ctx.copy(text);
       ctx.info(n === 1 ? "Copied the latest response." : `Copied response #${n}.`);
     },

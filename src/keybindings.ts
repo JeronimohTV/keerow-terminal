@@ -64,7 +64,7 @@ export function label(binding: string): string {
 }
 
 /** The binding for an action, e.g. "ctrl+shift+KeyT" for "newTab". */
-const bindingFor = (action: Action) => Object.entries(DEFAULT_BINDINGS).find(([, a]) => a === action)?.[0];
+export const bindingFor = (action: Action) => Object.entries(DEFAULT_BINDINGS).find(([, a]) => a === action)?.[0];
 
 /** One hint: a single action, the 1–9 range of a numbered action, or the four focus arrows. */
 type Hint = { action: Action; text: string } | { numbered: "tab" | "profile"; text: string } | { arrows: true; text: string };

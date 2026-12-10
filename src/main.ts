@@ -2,6 +2,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { getVersion } from "@tauri-apps/api/app";
 import { applyTheme, type Theme } from "./theme";
 import { Workspace } from "./workspace";
+import { bindingFor, label } from "./keybindings";
 import { installLinkHandler } from "./links";
 import keerowDark from "./themes/keerow-dark.json";
 
@@ -12,7 +13,9 @@ installLinkHandler();
 const $ = <T extends HTMLElement>(sel: string) => document.querySelector<T>(sel)!;
 
 $("#theme-name").textContent = theme.name;
-getVersion().then((v) => ($("#version").textContent = `v${v}`));
+getVersion()
+  .then((v) => ($("#version").textContent = `v${v}`))
+  .catch(() => {}); // the version label is only a nicety
 
 const statusDot = $("#status-dot");
 const statusText = $("#status-text");
@@ -28,6 +31,8 @@ Workspace.create($("#workspace"), $("#tabs"), theme, {
   .then((ws) => {
     ws.newTab("kiro"); // the app opens straight into Kiro CLI
     $("#btn-new-tab").addEventListener("click", () => ws.newTab());
+    const newTabKeys = bindingFor("newTab"); // from the bindings, so the tooltip can't go stale
+    $("#btn-new-tab").title = newTabKeys ? `New tab (${label(newTabKeys)})` : "New tab";
 
     // Shell picker: one entry per detected profile, with its Ctrl+Shift+n shortcut.
     menu.replaceChildren(

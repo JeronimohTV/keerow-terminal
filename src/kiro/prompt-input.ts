@@ -181,7 +181,8 @@ export class PromptEditor {
       return true;
     }
     // Whole lines from the one holding the selection start to the one holding its end.
-    const from = value.lastIndexOf("\n", s - 1) + 1;
+    // (At s = 0, lastIndexOf would find a newline at 0 itself and skip the first line.)
+    const from = s === 0 ? 0 : value.lastIndexOf("\n", s - 1) + 1;
     const lineEnd = value.indexOf("\n", end > s && value[end - 1] === "\n" ? end - 1 : end);
     const to = lineEnd === -1 ? value.length : lineEnd;
     const lines = value.slice(from, to).split("\n");
