@@ -26,7 +26,6 @@ export class ActivityPanel {
   /** Bottom of the panel: the session's credits, a divider, then the plan's usage. */
   private session: HTMLElement;
   private usage: HTMLElement;
-  private empty: HTMLElement;
   private sessionCredits = 0;
 
   constructor(
@@ -37,10 +36,12 @@ export class ActivityPanel {
     this.el = el("aside", "kiro-side");
     this.el.dataset.position = position;
     this.list = el("div", "side-list");
-    this.empty = el("div", "side-empty", "Reasoning and tool calls show here.");
+    // A fixed heading with a divider under it; the entries scroll beneath.
+    const heading = el("div", "side-heading");
+    heading.append(el("div", "side-empty", "Reasoning and tool calls show here."), el("hr", "side-divider"));
     this.session = el("div", "side-session");
     this.usage = el("div", "side-usage", "Loading usage…");
-    this.el.append(this.list, this.session, this.usage);
+    this.el.append(heading, this.list, this.session, this.usage);
     this.reset();
   }
 
@@ -65,7 +66,6 @@ export class ActivityPanel {
   }
 
   add(entry: HTMLElement) {
-    this.empty.remove();
     this.host.append(entry);
     this.follow();
   }
@@ -81,7 +81,6 @@ export class ActivityPanel {
       .join(" · ");
     const session = `Session ${this.sessionCredits.toFixed(2)} credits`;
     if (this.shown) {
-      this.empty.remove();
       if (turn) this.list.append(el("div", "side-turn-meta", turn));
       this.list.append(el("hr", "side-divider"));
       this.session.textContent = session;
@@ -94,7 +93,7 @@ export class ActivityPanel {
   /** New or resumed conversation: clear entries and the session total. Plan usage stays. */
   reset() {
     this.sessionCredits = 0;
-    this.list.replaceChildren(this.empty);
+    this.list.replaceChildren();
     this.session.textContent = "Session 0.00 credits";
   }
 

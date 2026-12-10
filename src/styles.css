@@ -128,6 +128,9 @@ body {
 .side-empty, .side-turn-meta { font-family: var(--font-secondary); font-style: var(--font-secondary-style); font-size: var(--font-secondary-size); color: var(--c-text-muted); }
 .side-turn-meta { margin: 6px 0 0; overflow-wrap: anywhere; text-align: right; }
 .side-divider { margin: 8px 0 10px; border: 0; border-top: 1px solid var(--c-border); }
+/* The panel's heading stays put above the scrolling entries. */
+.side-heading { flex: none; padding: 8px var(--pad) 0 12px; }
+.side-heading .side-divider { margin: 8px 0 0; }
 /* The session total and plan usage at the panel's foot: the secondary font, but not italic. */
 .side-session, .side-usage { flex: none; padding: 6px var(--pad) 6px 12px; font-family: var(--font-secondary); font-style: normal; font-size: var(--font-secondary-size); color: var(--c-text-muted); overflow-wrap: anywhere; text-align: right; user-select: text; }
 .side-usage { padding-bottom: 8px; border-top: 1px solid var(--c-border); color: var(--c-callout); }

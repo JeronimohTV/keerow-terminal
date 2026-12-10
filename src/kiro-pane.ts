@@ -253,6 +253,7 @@ export class KiroPane {
     this.log.replaceChildren(this.banner.el, buildKiroHeader(this.engine));
     this.agentMsg = this.userMsg = this.thought = null;
     this.activity.reset();
+    this.working = null; // the reset cleared it
     this.tools.clear();
     this.toolInfo.clear();
     this.recordedChanges.clear();
@@ -659,6 +660,7 @@ export class KiroPane {
     this.endStreams();
     this.turnText = "";
     this.setBusy(true);
+    this.showWorking();
     this.scrollToEnd(true);
     try {
       const res = await this.client.request<{ stopReason: string }>("session/prompt", {
@@ -748,6 +750,7 @@ export class KiroPane {
   }
 
   private endStreams() {
+    this.hideWorking();
     this.endThought();
     this.closeAgentMsg();
     this.userMsg = null;
@@ -827,6 +830,7 @@ export class KiroPane {
 
   private appendAgentText(content: any) {
     if (content?.type !== "text") return;
+    this.hideWorking();
     this.userMsg = null;
     if (this.thought) this.endThought();
     if (!this.agentMsg) {
@@ -844,6 +848,7 @@ export class KiroPane {
   /** Reasoning goes to the activity panel as a collapsed "Thinking >" entry. */
   private appendThought(content: any) {
     if (content?.type !== "text") return;
+    this.hideWorking(); // the real reasoning takes its place
     this.userMsg = null;
     if (!this.thought) {
       const { entry, body } = activityEntry("thought", "Thinking");
@@ -855,6 +860,27 @@ export class KiroPane {
     this.thought.text += content.text;
     this.thought.body.textContent = this.thought.text;
     if (this.thought.el.open) this.activity.follow();
+  }
+
+  /**
+   * Stopgap while Kiro sends no reasoning for new `auto` sessions (see KNOWN-ISSUES-UPSTREAM.md):
+   * a live `Thinking…` entry while Kiro works and nothing else is showing yet. Real reasoning,
+   * reply text or a tool call replaces it, and it goes when the turn ends.
+   */
+  private working: HTMLElement | null = null;
+  private showWorking() {
+    if (this.working || !this.busy || this.replaying || this.thought) return;
+    const { entry, body } = activityEntry("thought working", "Thinking…");
+    entry.classList.add("live");
+    body.classList.add("thought-body");
+    body.textContent = "Kiro is working. The model isn't sharing its reasoning for this step.";
+    this.activity.add(entry);
+    this.working = entry;
+  }
+
+  private hideWorking() {
+    this.working?.remove();
+    this.working = null;
   }
 
   private endThought() {
@@ -936,6 +962,7 @@ export class KiroPane {
       this.toolUpdate(u);
       return;
     }
+    this.hideWorking();
     this.closeAgentMsg(); // text after a tool call starts a new message block
     this.userMsg = null;
     this.endThought();
@@ -991,6 +1018,7 @@ export class KiroPane {
     if (u.title) row.querySelector(".act-title")!.textContent = u.title;
     if (u.status === "completed") this.recordFileChange(u.toolCallId);
     this.renderToolBody(u.toolCallId); // keep an open tool line live as output arrives
+    if (u.status === "completed" || u.status === "failed") this.showWorking(); // Kiro is on to its next step
   }
 
   private sessionInfo(u: any) {
