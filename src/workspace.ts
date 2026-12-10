@@ -12,6 +12,31 @@ export interface Profile {
 
 type Dir = "row" | "column";
 
+/** Shortcuts that open or close something: a held key fires them once, not once per repeat. */
+const ONCE_PER_PRESS = /^(newTab|closePane|splitRight|splitDown|profile\d+)$/;
+
+/**
+ * Moving an element in the page resets the scroll position of everything inside it (the Kiro log,
+ * the folder list, a shell's scrollback). Note them before `move` and put them back after. Whatever
+ * was scrolled to the end stays at the end, as the pane's new width changes how tall its content is.
+ */
+function keepScroll(root: HTMLElement, move: () => void) {
+  const saved: [HTMLElement, number, boolean][] = [];
+  for (const el of [root, ...root.querySelectorAll<HTMLElement>("*")]) {
+    if (el.scrollTop > 0) saved.push([el, el.scrollTop, el.scrollTop + el.clientHeight >= el.scrollHeight - 2]);
+  }
+  move();
+  const restore = () => {
+    for (const [el, top, atEnd] of saved) el.scrollTop = atEnd ? el.scrollHeight : top;
+  };
+  restore();
+  // The new size settles over the next frame (side panels hide or show, text rewraps), so whatever
+  // was at the end is put back at the end once more.
+  requestAnimationFrame(() => {
+    for (const [el, , atEnd] of saved) if (atEnd) el.scrollTop = el.scrollHeight;
+  });
+}
+
 /** Picker entry for a Kiro pane; every other profile is a shell from the backend. */
 export const KIRO_PROFILE: Profile = { id: "kiro", name: "Kiro CLI" };
 
@@ -81,6 +106,8 @@ export class Workspace {
   static async create(content: HTMLElement, tabStrip: HTMLElement, theme: Theme, events?: WorkspaceEvents) {
     await Promise.all([invoke("pty_reset"), invoke("acp_reset")]);
     const [shells, build] = await Promise.all([invoke<Profile[]>("pty_profiles"), invoke<number>("os_build").catch(() => 0)]);
+    // Every pane falls back to a shell (and Kiro runs from one), so without any there's nothing to open.
+    if (!shells.length) throw new Error("no shell was found (looked for PowerShell, Command Prompt, Git Bash and WSL)");
     setWindowsBuild(build);
     return new Workspace(content, tabStrip, theme, [KIRO_PROFILE, ...shells], events);
   }
@@ -194,7 +221,8 @@ export class Workspace {
 
   private async openLeaf(leaf: Leaf, focus = true) {
     await leaf.pane.open();
-    if (focus && !leaf.closed) leaf.pane.focus();
+    // Starting can take a moment; if another pane or tab was chosen meanwhile, leave the focus there.
+    if (focus && !leaf.closed && this.current === leaf.tab && leaf.tab.active === leaf) leaf.pane.focus();
   }
 
   /** `exit` with code 0 closes the pane, like Windows Terminal. The last pane in the window stays, so the terminal never vanishes. */
@@ -241,9 +269,11 @@ export class Workspace {
     const leaf = this.makeLeaf(tab, this.profileIdFor(target));
     const split: Split = { kind: "split", el: h("div", `split ${dir}`), dir, a: target, b: leaf, parent: target.parent };
     split.el.style.flex = target.el.style.flex;
-    this.replace(target, split);
     const divider = h("div", "divider");
-    split.el.append(target.el, divider, leaf.el);
+    keepScroll(target.el, () => {
+      this.replace(target, split);
+      split.el.append(target.el, divider, leaf.el);
+    });
     target.parent = split;
     leaf.parent = split;
     this.setSize(target, 0.5);
@@ -311,7 +341,7 @@ export class Workspace {
     sibling.el.style.flex = parent.el.style.flex;
     // Moving the sibling's element in the DOM blurs anything focused inside it, so note it first.
     const hadFocus = sibling.el.contains(document.activeElement);
-    this.replace(parent, sibling);
+    keepScroll(sibling.el, () => this.replace(parent, sibling));
     if (tab.root.kind === "leaf") tab.el.classList.remove("has-splits");
     // Only a closed active pane hands focus on; a background pane exiting leaves the active one alone.
     if (tab.active !== leaf) {
@@ -436,7 +466,15 @@ export class Workspace {
   private onKey(e: KeyboardEvent) {
     if (e.type !== "keydown" || isAltGrText(e)) return; // AltGr typing, not a shortcut
     const action = DEFAULT_BINDINGS[chord(e)];
-    if (!action || !this.run(action)) return;
+    if (!action) return;
+    // Holding a key that opens or closes something would do it once per repeat (a held Ctrl+Shift+W
+    // closed every pane, then the window). Switching tabs or panes by holding is fine.
+    if (e.repeat && ONCE_PER_PRESS.test(action)) {
+      e.preventDefault();
+      e.stopPropagation(); // the repeat must not reach the shell either
+      return;
+    }
+    if (!this.run(action)) return;
     e.preventDefault();
     e.stopPropagation(); // keep the shortcut out of the shell
   }

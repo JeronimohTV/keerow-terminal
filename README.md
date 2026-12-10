@@ -89,6 +89,8 @@ Instead of wrapping Kiro's own terminal interface, keerow-terminal talks to Kiro
 | Copy | Ctrl+C with text selected, or Ctrl+Shift+C |
 | Paste | Ctrl+V, Ctrl+Shift+V, or right-click |
 
+On Windows, Ctrl+Alt is also AltGr. On keyboard layouts where AltGr plus a digit types a character (German, Polish, Czech, French AZERTY and others), Ctrl+Alt+that digit types the character instead of switching tabs. Use Ctrl+Tab there.
+
 In a Kiro pane:
 
 | Action | Keys |

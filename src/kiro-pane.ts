@@ -695,6 +695,8 @@ export class KiroPane {
 
   /** Stop the stuck kiro-cli (its engine and MCP servers go with it) and start a fresh one here. */
   private async restartAgent() {
+    // Remembered so the conversation that got stuck can be loaded back afterwards.
+    const stuck = this.sessionId;
     this.unresponsive = false;
     window.clearTimeout(this.cancelTimer);
     this.cancelCards(this.openPermissions);
@@ -712,8 +714,25 @@ export class KiroPane {
     this.retireSession();
     this.state.reset();
     this.agentCommands = [];
-    this.notice("Restarted Kiro CLI. This is a new conversation; the stuck one may still be listed in /sessions.");
+    this.notice("Restarted Kiro CLI. This is a new conversation; the old one stays on screen above.");
     await this.connect();
+    if (stuck && this.sessionId) this.offerResume(stuck);
+  }
+
+  /** A notice with a button that loads the conversation that was running when Kiro was restarted. */
+  private offerResume(sessionId: string) {
+    const row = el("div", "notice", "To pick the stuck conversation up again: ");
+    const resume = el("button", "notice-action", "Resume it");
+    resume.title = "Load that conversation back from Kiro's saved sessions. Anything Kiro didn't save before it got stuck is missing.";
+    resume.addEventListener("mousedown", (e) => e.preventDefault()); // keep the focus in the prompt
+    resume.addEventListener("click", () => {
+      if (this.busy) return this.notice(SWITCH_WHILE_BUSY, "error");
+      resume.disabled = true;
+      void this.loadSession(sessionId); // reports its own errors, and stays in the new conversation if it fails
+    });
+    row.append(resume);
+    this.log.append(row);
+    this.scrollToEnd(true);
   }
 
   private setBusy(busy: boolean) {

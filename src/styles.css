@@ -107,7 +107,7 @@ body {
    will-change gives it its own transparent compositing layer, which makes Chromium use
    grayscale smoothing: white text then gets the same clean edges as coloured text. */
 .kiro { position: absolute; inset: 0; display: flex; will-change: transform; container: kiro / size; }
-.kiro-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.kiro-main { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: hidden; } /* never spill onto a neighbouring pane */
 .kiro-body { flex: 1; min-height: 0; display: flex; }
 .kiro-body > .kiro-log { flex: 1; min-width: 0; }
 .kiro-log, .kiro-input, .side-list { will-change: transform; }
@@ -326,7 +326,7 @@ a.md-link:hover { text-decoration-color: currentColor; }
 /* Picker cards from slash commands (/model, /effort, /sessions, ...): one option per row. */
 .choice { margin: 10px 0; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--c-accent) 50%, transparent); border-radius: 6px; outline: none; }
 .choice-title { margin-bottom: 8px; color: var(--c-accent-soft); }
-.choice-options { display: flex; flex-direction: column; gap: 4px; max-height: 40vh; overflow-y: auto; }
+.choice-options { display: flex; flex-direction: column; gap: 4px; max-height: 40cqh; overflow-y: auto; } /* cqh: of this pane, not the window */
 
 .card-btn { display: flex; align-items: baseline; gap: 6px; padding: 4px 10px; border: 1px solid var(--c-border); border-radius: 4px; background: var(--c-surface); color: var(--c-text); font: inherit; font-size: 13px; text-align: left; }
 .card-btn kbd { font: inherit; color: var(--c-text-muted); }
@@ -393,12 +393,15 @@ a.md-link:hover { text-decoration-color: currentColor; }
 .turn-meta { margin: 6px 0 14px; color: var(--c-text-muted); font-family: var(--font-secondary); font-style: var(--font-secondary-style); font-size: var(--font-secondary-size); }
 .notice { margin: 8px 0; color: var(--c-text-muted); font-size: 13px; }
 .notice.error { color: var(--c-error); }
+.notice-action { padding: 0; border: 0; background: none; font: inherit; color: var(--c-accent-soft); text-decoration: underline; cursor: default; }
+.notice-action:hover { color: var(--c-accent); }
+.notice-action:disabled { color: var(--c-text-muted); text-decoration: none; }
 
 .kiro-input-row { position: relative; display: flex; gap: 8px; padding: 10px var(--pad) 2px; border-top: 1px solid var(--c-border); }
 .kiro-prompt { color: var(--c-accent); line-height: 1.5; }
 .kiro-input {
   flex: 1;
-  max-height: 40vh;
+  max-height: 40cqh; /* of this pane, not the window: a short split stays inside its box */
   padding: 0;
   border: 0;
   outline: none;

@@ -73,19 +73,25 @@ fn terminate_process(pid: u32) -> std::io::Result<()> {
     unsafe extern "system" {
         fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
         fn TerminateProcess(process: *mut c_void, exit_code: u32) -> i32;
+        fn WaitForSingleObject(handle: *mut c_void, millis: u32) -> u32;
         fn CloseHandle(handle: *mut c_void) -> i32;
     }
     const PROCESS_TERMINATE: u32 = 0x0001;
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    const WAIT_OBJECT_0: u32 = 0;
     // SAFETY: plain Win32 calls; the handle is checked before use and closed exactly once.
     unsafe {
-        let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
+        let handle = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, 0, pid);
         if handle.is_null() {
             return Err(std::io::Error::last_os_error());
         }
         let ok = TerminateProcess(handle, 1) != 0;
         let error = std::io::Error::last_os_error();
+        // A shell that exited a moment ago still exists while the exit thread holds its handle, and
+        // TerminateProcess then fails with "Access is denied". It's already gone, which is what was asked.
+        let already_exited = !ok && WaitForSingleObject(handle, 0) == WAIT_OBJECT_0;
         CloseHandle(handle);
-        if ok { Ok(()) } else { Err(error) }
+        if ok || already_exited { Ok(()) } else { Err(error) }
     }
 }
 
@@ -423,6 +429,8 @@ mod tests {
         assert!(super::terminate_process(pid).is_ok(), "a running process is killed without an error");
         let status = child.wait().unwrap();
         assert_eq!(status.code(), Some(1), "the process ended with the kill's exit code");
+        // Ended but still held open (as the exit thread holds a shell): killing it again isn't an error.
+        assert!(super::terminate_process(pid).is_ok(), "a process that already exited counts as killed");
         drop(child); // closes the last handle, so the id no longer names a process
         assert!(super::terminate_process(pid).is_err(), "a process that's gone is reported as an error");
     }

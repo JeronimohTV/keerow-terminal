@@ -1,4 +1,9 @@
-/** App shortcuts. Defaults match Windows Terminal. Keys use KeyboardEvent.code, so they work on any keyboard layout. */
+/**
+ * App shortcuts. Defaults match Windows Terminal. Keys use KeyboardEvent.code, so a shortcut stays on
+ * the same physical key whatever the layout. One exception: Windows reports AltGr as Ctrl+Alt, so on
+ * layouts where AltGr+digit types a character (German, Czech, AZERTY, ...), Ctrl+Alt+that digit types
+ * it instead of switching tabs (see isAltGrText).
+ */
 
 export type Action =
   | "newTab"

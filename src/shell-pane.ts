@@ -45,6 +45,18 @@ function xtermTheme(theme: Theme): ITheme {
   };
 }
 
+/**
+ * Text from outside the terminal's own output (kiro-cli's stderr, an error message) made safe to write
+ * into it: control characters are dropped, so an escape sequence in it can't set the tab title or move
+ * the cursor, and each line starts at the left (`\r\n`). Tabs are kept.
+ */
+export function plainLines(text: string): string {
+  return text
+    .replace(/\r\n?/g, "\n")
+    .replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, "")
+    .replace(/\n/g, "\r\n");
+}
+
 /** Anything that can live in a leaf of the split tree. */
 export interface Pane {
   open(): Promise<void>;
@@ -98,7 +110,13 @@ export class ShellPane implements Pane {
     // xterm.js measures the cell size once, so the font must be loaded first.
     // Load the theme's own font list (whichever entries are web fonts), not a fixed name.
     const font = this.theme.fonts.main;
-    await document.fonts.load(`${font.size}px ${font.family}`).catch(() => []);
+    // Bold and italic too: the renderer draws each glyph once and keeps it, so a bold or italic
+    // glyph drawn before its face has loaded would stay in a fallback font.
+    await Promise.all(
+      ["", "bold ", "italic ", "italic bold "].map((style) =>
+        document.fonts.load(`${style}${font.size}px ${font.family}`).catch(() => []),
+      ),
+    );
     if (this.disposed) return; // closed while the font loaded
     this.term.loadAddon(this.fit);
     // Plain URLs in shell output: Ctrl+click opens them, so a normal click can still select text.
@@ -139,8 +157,8 @@ export class ShellPane implements Pane {
     this.term.onResize(({ cols, rows }) => {
       if (this.id !== null) invoke("pty_resize", { id: this.id, cols, rows }).catch(() => {});
     });
-    // The intro (e.g. why Kiro exited) can span lines; the terminal needs \r\n to start each one at the left.
-    if (this.intro) this.term.write(`\x1b[90m${this.intro.replace(/\r?\n/g, "\r\n")}\x1b[0m\r\n`);
+    // The intro (e.g. why Kiro exited) comes from kiro-cli's stderr, so it's shown as plain text.
+    if (this.intro) this.term.write(`\x1b[90m${plainLines(this.intro)}\x1b[0m\r\n`);
     await this.spawn();
   }
 
@@ -188,7 +206,7 @@ export class ShellPane implements Pane {
       // Say why in the pane instead of leaving it blank on "Starting"; Enter tries again.
       const message = String(e);
       this.exited = true;
-      this.term.write(`\x1b[31mCouldn't start the shell: ${message}\x1b[0m\r\n\x1b[90mPress Enter to try again.\x1b[0m\r\n`);
+      this.term.write(`\x1b[31mCouldn't start the shell: ${plainLines(message)}\x1b[0m\r\n\x1b[90mPress Enter to try again.\x1b[0m\r\n`);
       this.events.onSpawnFailed?.(message);
       return;
     } finally {
