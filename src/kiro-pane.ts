@@ -586,7 +586,7 @@ export class KiroPane {
       this.sessionId = previous;
       if (previous) this.retired.delete(previous);
       this.notice(e instanceof AcpError ? e.rpc.message : String(e), "error");
-      if (previous) this.notice("Still in the previous conversation.");
+      if (previous) this.notice("Your previous conversation is still active, but its messages were cleared from this view.");
     } finally {
       this.prune(); // a long session's replay can be bigger than the limits
       this.replaying = false;
@@ -819,18 +819,20 @@ export class KiroPane {
   private renderAgentMsg(force = false) {
     const msg = this.agentMsg;
     if (!msg || msg.shown === msg.text.length) return;
+    // While the tail is selected nothing is drawn, not even the settled blocks: they'd be shown
+    // twice, once moved out and once still in the tail that isn't redrawn.
+    const sel = window.getSelection();
+    const selectingTail = !!sel && !sel.isCollapsed && (msg.tail.contains(sel.anchorNode) || msg.tail.contains(sel.focusNode));
+    if (selectingTail && !force) {
+      this.queueRenderOnSelectionEnd();
+      return;
+    }
     const boundary = settledBoundary(msg.text, msg.settled);
     if (boundary > msg.settled) {
       const done = el("div", "md-block");
       done.innerHTML = renderMarkdown(msg.text.slice(msg.settled, boundary));
       msg.el.insertBefore(done, msg.tail);
       msg.settled = boundary;
-    }
-    const sel = window.getSelection();
-    const selectingTail = !!sel && !sel.isCollapsed && (msg.tail.contains(sel.anchorNode) || msg.tail.contains(sel.focusNode));
-    if (selectingTail && !force) {
-      this.queueRenderOnSelectionEnd();
-      return;
     }
     msg.tail.innerHTML = renderMarkdown(msg.text.slice(msg.settled));
     msg.shown = msg.text.length;

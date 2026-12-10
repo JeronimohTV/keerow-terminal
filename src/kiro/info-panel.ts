@@ -39,12 +39,13 @@ interface Weather {
 }
 
 const WEATHER_TTL = 30 * 60 * 1000;
+const WEATHER_TIMEOUT = 10_000;
 let weatherCache: { at: number; value: Promise<Weather> } | null = null;
 
 function getWeather(): Promise<Weather> {
   if (weatherCache && Date.now() - weatherCache.at < WEATHER_TTL) return weatherCache.value;
   const value = (async () => {
-    const geo = await (await fetch("https://get.geojs.io/v1/ip/geo.json")).json();
+    const geo = await (await fetch("https://get.geojs.io/v1/ip/geo.json", { signal: AbortSignal.timeout(WEATHER_TIMEOUT) })).json();
     const lat = Number(geo.latitude);
     const lon = Number(geo.longitude);
     if (!Number.isFinite(lat) || !Number.isFinite(lon)) throw new Error("Couldn't work out your location");
@@ -52,7 +53,7 @@ function getWeather(): Promise<Weather> {
       `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}` +
       "&current=temperature_2m,apparent_temperature,weather_code,is_day" +
       "&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto&forecast_days=1";
-    const w = await (await fetch(url)).json();
+    const w = await (await fetch(url, { signal: AbortSignal.timeout(WEATHER_TIMEOUT) })).json();
     if (!w?.current) throw new Error(w?.reason ?? "No weather data");
     return {
       place: [geo.city, geo.country].filter(Boolean).join(", "),
@@ -114,6 +115,7 @@ export class InfoPanel {
     showWeather = true,
   ) {
     this.el.dataset.position = position;
+    showWeather = showWeather && position !== "hidden"; // nobody sees it, so don't look up the IP or the forecast
 
     const clock = el("section", "info-clock");
     clock.append(this.time, this.date);

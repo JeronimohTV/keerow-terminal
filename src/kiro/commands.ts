@@ -91,13 +91,17 @@ async function setPolicy(ctx: CommandContext, policy: string) {
     await ctx.request(`_kiro/permissions/presets/${action}`, { presetId, ...where });
     state.workspacePresets = action === "add" ? [...new Set([...state.workspacePresets, presetId])] : state.workspacePresets.filter((p) => p !== presetId);
   };
-  // Either choice replaces "Allow all", the stronger preset, so the policy shown matches the one chosen.
-  for (const stronger of state.workspacePresets.filter((p) => p === "allow-all" || (policy === "ask-for-approval" && p === "approve-for-me"))) {
-    await change("remove", stronger);
+  try {
+    // Either choice replaces "Allow all", the stronger preset, so the policy shown matches the one chosen.
+    for (const stronger of state.workspacePresets.filter((p) => p === "allow-all" || (policy === "ask-for-approval" && p === "approve-for-me"))) {
+      await change("remove", stronger);
+    }
+    if (policy === "approve-for-me" && !state.workspacePresets.includes("approve-for-me")) await change("add", "approve-for-me");
+  } finally {
+    // Also when a step failed half way: `change` has already updated workspacePresets for the steps that went through.
+    state.presets = [...new Set([...state.workspacePresets, ...fromUser])];
+    state.changed();
   }
-  if (policy === "approve-for-me" && !state.workspacePresets.includes("approve-for-me")) await change("add", "approve-for-me");
-  state.presets = [...new Set([...state.workspacePresets, ...fromUser])];
-  state.changed();
   ctx.info(`Approval policy: ${policy === "approve-for-me" ? "Approve for me" : "Ask for approval"} (this workspace).`);
   if (fromUser.length) ctx.error(`${fromUser.map((p) => POLICY_PRESETS[p]).join(", ")} is still on from your user settings (~/.kiro/settings/permissions.yaml). Change it there.`);
 }

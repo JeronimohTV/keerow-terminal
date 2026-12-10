@@ -46,6 +46,9 @@ export class PromptEditor {
     const entry = text.trimEnd();
     this.index = -1;
     this.draft = "";
+    // Another Kiro pane may have saved prompts since this one loaded; start from what's stored so they aren't overwritten.
+    const stored = loadHistory();
+    if (stored.length) this.history = stored;
     if (!entry.trim() || this.history[this.history.length - 1] === entry) return;
     this.history.push(entry);
     if (this.history.length > MAX_HISTORY) this.history.splice(0, this.history.length - MAX_HISTORY);
