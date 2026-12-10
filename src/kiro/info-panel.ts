@@ -13,10 +13,12 @@ import { el } from "../dom";
 export type InfoPosition = "left" | "right" | "hidden";
 
 export interface InfoPanelEvents {
-  /** A subfolder (or "..") was clicked: work there. */
+  /** A subfolder (or "..") was clicked: show it. */
   onFolder: (path: string) => void;
-  /** The browse button: open the folder picker. */
+  /** The browse button: pick a folder to show. */
   onBrowse: () => void;
+  /** A file was clicked: open it in its default app. */
+  onFile: (path: string) => void;
   /** A changed file was clicked: show the tool call that changed it. */
   onChangedFile: (toolCallId: string) => void;
 }
@@ -130,7 +132,7 @@ export class InfoPanel {
     const folder = el("section", "info-folder");
     const head = el("div", "info-folder-head");
     const browse = el("button", "info-browse", "Browse…");
-    browse.title = "Choose another folder for Kiro to work in";
+    browse.title = "Show another folder here. Kiro keeps working where it is; use /cd to move it.";
     browse.addEventListener("click", () => this.events.onBrowse());
     head.append(el("span", "info-label", "Folder"), browse);
     folder.append(head, this.path, this.list);
@@ -146,8 +148,7 @@ export class InfoPanel {
       this.weatherTimer = window.setInterval(() => this.loadWeather(), WEATHER_TTL);
     }
     this.unsubscribe = state.subscribe(() => {
-      const folder = state.folderChosen ? state.cwd : ""; // nothing listed until a folder is picked
-      if (folder !== this.shownCwd) this.loadFolder(folder);
+      if (state.panelFolder !== this.shownCwd) this.loadFolder(state.panelFolder);
       this.renderChanged(state);
       this.renderLoaded(state);
     });
@@ -250,8 +251,9 @@ export class InfoPanel {
     this.path.title = cwd;
     if (!cwd) return this.list.replaceChildren();
     let names: string[];
+    let files: string[];
     try {
-      names = await invoke<string[]>("list_dirs", { path: cwd });
+      ({ dirs: names, files } = await invoke<{ dirs: string[]; files: string[] }>("list_folder", { path: cwd }));
     } catch (e) {
       if (this.shownCwd === cwd) this.list.replaceChildren(el("div", "info-muted", String(e)));
       return;
@@ -262,15 +264,23 @@ export class InfoPanel {
     const rows: HTMLElement[] = [];
     if (!isRootPath(cwd)) rows.push(this.dirRow("..", `${cwd}${sep}..`, "Up one folder"));
     for (const n of names) rows.push(this.dirRow(n, join(n), join(n)));
-    if (!names.length) rows.push(el("div", "info-muted", "No subfolders"));
+    for (const n of files) rows.push(this.fileRow(n, join(n)));
+    if (!names.length && !files.length) rows.push(el("div", "info-muted", "Empty folder"));
     this.list.replaceChildren(...rows);
     this.list.scrollTop = 0;
   }
 
   private dirRow(label: string, path: string, title: string) {
     const b = el("button", "info-dir", label);
-    b.title = `${title}. Click to work here.`;
+    b.title = `${title}. Click to show it.`;
     b.addEventListener("click", () => this.events.onFolder(path));
+    return b;
+  }
+
+  private fileRow(name: string, path: string) {
+    const b = el("button", "info-file-entry", name);
+    b.title = `${path}. Click to open it.`;
+    b.addEventListener("click", () => this.events.onFile(path));
     return b;
   }
 

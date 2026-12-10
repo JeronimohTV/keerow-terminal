@@ -55,7 +55,7 @@ pub fn checked_dir(base: Option<&str>, path: &str) -> Result<PathBuf, String> {
 }
 
 /// `\\server\share`, `//server/share`, `\\?\…` or `\\.\…`: anything that starts with two slashes.
-fn is_network_path(p: &Path) -> bool {
+pub(crate) fn is_network_path(p: &Path) -> bool {
     let s = p.as_os_str().to_string_lossy();
     let b = s.as_bytes();
     b.len() >= 2 && matches!(b[0], b'\\' | b'/') && matches!(b[1], b'\\' | b'/')
@@ -116,25 +116,32 @@ pub fn find_project_root(path: String) -> Option<String> {
 }
 const MAX_LISTED: usize = 500;
 
-/// Visible subfolders of `path`, sorted by name. Hidden and system folders are left out, like
-/// Explorer, and so are dot-folders (`.git`, `.cache`, …), which are tool config rather than places to work.
+/// What the folder panel shows: the subfolders and the files in a folder, each sorted by name.
+#[derive(serde::Serialize, Debug, PartialEq)]
+pub struct Listing {
+    pub dirs: Vec<String>,
+    pub files: Vec<String>,
+}
+
+/// Visible subfolders and files of `path`. Hidden and system entries are left out, like Explorer,
+/// and so are dot-names (`.git`, `.env`, …), which are tool config rather than things to open.
 #[tauri::command(async)]
-pub fn list_dirs(path: String) -> Result<Vec<String>, String> {
+pub fn list_folder(path: String) -> Result<Listing, String> {
     let dir = checked_dir(None, &path)?;
     let entries = std::fs::read_dir(&dir).map_err(|e| format!("Can't read {}: {e}", dir.display()))?;
-    let mut names: Vec<String> = entries
-        .filter_map(|e| e.ok())
-        // The hidden check comes first: it uses the attributes read_dir already has, while is_dir()
-        // asks the disk again. path().is_dir() follows symlinks and junctions (file_type() doesn't),
-        // so linked folders show. Hidden/system still comes from the entry itself, like Explorer.
-        .filter(|e| !is_hidden(e) && e.path().is_dir())
-        .filter_map(|e| e.file_name().into_string().ok())
-        // Stop once there are enough: a folder with 100,000 entries shouldn't be checked in full.
-        // NTFS lists names in order already, so the first ones found are the first ones by name.
-        .take(MAX_LISTED)
-        .collect();
-    names.sort_by_key(|n| n.to_lowercase());
-    Ok(names)
+    let (mut dirs, mut files) = (Vec::new(), Vec::new());
+    // The hidden check comes first: it uses the attributes read_dir already has, while is_dir()
+    // asks the disk again. path().is_dir() follows symlinks and junctions (file_type() doesn't),
+    // so linked folders show. Hidden/system still comes from the entry itself, like Explorer.
+    // Stop once there are enough: a folder with 100,000 entries shouldn't be checked in full.
+    // NTFS lists names in order already, so the first ones found are the first ones by name.
+    for e in entries.filter_map(|e| e.ok()).filter(|e| !is_hidden(e)).take(MAX_LISTED) {
+        let Ok(name) = e.file_name().into_string() else { continue };
+        if e.path().is_dir() { dirs.push(name) } else { files.push(name) }
+    }
+    dirs.sort_by_key(|n| n.to_lowercase());
+    files.sort_by_key(|n| n.to_lowercase());
+    Ok(Listing { dirs, files })
 }
 
 #[cfg(windows)]
@@ -163,7 +170,7 @@ mod tests {
         assert_eq!(checked_dir(Some(&home.display().to_string()), "..").unwrap(), dunce::canonicalize(&parent).unwrap());
         assert!(checked_dir(None, r"C:\definitely\not\a\real\folder").is_err());
         assert_eq!(checked_dir(None, "c:").unwrap(), dunce::canonicalize(r"C:\").unwrap());
-        let listed = list_dirs(r"C:\".into()).unwrap();
+        let listed = list_folder(r"C:\".into()).unwrap().dirs;
         assert!(listed.iter().any(|n| n.eq_ignore_ascii_case("Windows")));
         assert!(!listed.iter().any(|n| n.eq_ignore_ascii_case("System Volume Information")));
     }
@@ -246,10 +253,14 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn lists_visible_folders_and_links_only() {
+    fn lists_visible_folders_links_and_files() {
         let root = scratch();
-        let listed = list_dirs(root.display().to_string());
+        std::fs::write(root.join(".env"), "x").unwrap();
+        std::fs::write(root.join("B-song.wav"), "x").unwrap();
+        let listed = list_folder(root.display().to_string());
         let _ = std::fs::remove_dir_all(&root); // removes the junction itself, not its target's contents twice
-        assert_eq!(listed.unwrap(), vec!["linked", "plain", "target-for-link", "Zeta"]);
+        let listed = listed.unwrap();
+        assert_eq!(listed.dirs, vec!["linked", "plain", "target-for-link", "Zeta"]);
+        assert_eq!(listed.files, vec!["a-file.txt", "B-song.wav"]);
     }
 }

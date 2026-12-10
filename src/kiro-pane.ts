@@ -12,7 +12,7 @@ import { PromptEditor } from "./kiro/prompt-input";
 import { fileChange, mergeToolInfo, renderToolCall, renderToolDetails, type ToolInfo } from "./kiro/tool-details";
 import { ActivityPanel, activityEntry } from "./kiro/activity";
 import { InfoPanel } from "./kiro/info-panel";
-import { READS_NEEDED, isWrite, outsidePaths } from "./kiro/project-hint";
+import { READS_NEEDED, isInside, isWrite, outsidePaths } from "./kiro/project-hint";
 import type { Theme } from "./theme";
 import { el } from "./dom";
 
@@ -148,14 +148,14 @@ export class KiroPane {
     initialCwd?: string,
   ) {
     this.cwd = initialCwd ?? "";
-    this.state.folderChosen = !!initialCwd; // else it's just the home folder, which the panel doesn't list
+    this.state.panelFolder = initialCwd ?? ""; // else it's just the home folder, which the panel doesn't list
     this.client = this.makeClient();
     this.activity = new ActivityPanel(theme.layout.activity?.position ?? "right", this.log);
     const info = theme.layout.info;
     this.info = new InfoPanel(
       info?.position ?? "left",
       this.state,
-      { onFolder: (p) => this.fromPanel(this.pickFolder(p)), onBrowse: () => this.fromPanel(this.changeFolder(null)), onChangedFile: (id) => this.revealTool(id) },
+      { onFolder: (p) => this.fromPanel(this.showFolder(p)), onBrowse: () => this.fromPanel(this.browseFolder()), onFile: (p) => this.fromPanel(this.openFile(p)), onChangedFile: (id) => this.revealTool(id) },
       info?.weather ?? true,
     );
     const hud = theme.layout.hud;
@@ -547,13 +547,13 @@ export class KiroPane {
   }
 
   /**
-   * Kiro is working somewhere other than this pane's folder: remember it, and once it's clearly
-   * the project in use (one file change, or three reads) offer to switch when Kiro is idle.
+   * Kiro is working somewhere the folder panel isn't showing: remember it, and once it's clearly
+   * the project in use (one file change, or two reads) offer to show it when Kiro is idle.
    */
   private noteProjectHint(id: string) {
     const info = this.toolInfo.get(id);
     if (!info || this.replaying || this.hintedTools.has(id)) return;
-    const paths = outsidePaths(info, this.cwd);
+    const paths = outsidePaths(info, this.cwd).filter((p) => !this.state.panelFolder || !isInside(p, this.state.panelFolder));
     if (!paths.length) return;
     this.hintedTools.add(id);
     const write = isWrite(info);
@@ -561,7 +561,7 @@ export class KiroPane {
       const root: string | null = await invoke<string | null>("find_project_root", { path: paths[0] }).catch(() => null);
       if (!root || this.quitting) return;
       const key = root.toLowerCase();
-      if (this.hintDismissed.has(key) || key === this.cwd.toLowerCase()) return;
+      if (this.hintDismissed.has(key) || key === this.state.panelFolder.toLowerCase()) return;
       const seen = this.hintReads.get(key) ?? { root, reads: 0 };
       if (!write) seen.reads++;
       this.hintReads.set(key, seen);
@@ -574,21 +574,21 @@ export class KiroPane {
 
   private offering = false;
 
-  /** The "switch to this project?" card. Moving starts a new conversation, so it waits for Kiro to be idle. */
+  /** The "show this project?" card. It only changes the folder panel; it waits for Kiro to be idle so it doesn't land mid-reply. */
   private async offerProject() {
     const root = this.hintPending;
     if (!root || this.offering || this.busy || this.replaying || this.quitting) return;
     this.hintPending = null;
     const key = root.toLowerCase();
-    if (this.hintDismissed.has(key) || key === this.cwd.toLowerCase()) return;
+    if (this.hintDismissed.has(key) || key === this.state.panelFolder.toLowerCase()) return;
     this.hintDismissed.add(key);
     this.offering = true;
     try {
-      const go = await this.choose(`Kiro is working in ${root}. Work there? This starts a new conversation.`, [
-        { label: "Switch folder", detail: root, value: true },
+      const go = await this.choose(`Kiro is working in ${root}. Show it in the folder panel?`, [
+        { label: "Show it", detail: root, value: true },
         { label: "Not now", value: false },
       ]);
-      if (go) await this.changeFolder(root);
+      if (go) await this.showFolder(root);
     } catch (e) {
       this.notice(e instanceof AcpError ? e.rpc.message : e instanceof Error ? e.message : String(e), "error");
     } finally {
@@ -596,20 +596,30 @@ export class KiroPane {
     }
   }
   /**
-   * A folder clicked in the info panel. Moving starts a new conversation, so ask first
-   * when there's one in progress; an empty conversation just moves.
+   * Show a folder in the info panel. The panel is only a viewer: this never moves Kiro or touches
+   * the conversation (that's /cd, or asking Kiro). A relative path is taken from the folder shown.
    */
-  private async pickFolder(path: string) {
-    if (this.busy) return this.notice("Wait for Kiro to finish (or press Esc) before changing folder.", "error");
-    if (this.log.querySelector(".msg.user")) {
-      const name = path.split(/[\\/]+/).filter(Boolean).pop() ?? path;
-      const go = await this.choose(`Work in ${name === ".." ? "the parent folder" : name}? This starts a new conversation.`, [
-        { label: "Switch folder", value: true },
-        { label: "Stay here", value: false },
-      ]);
-      if (!go) return;
+  private async showFolder(path: string) {
+    let dir: string;
+    try {
+      dir = await invoke<string>("resolve_dir", { base: this.state.panelFolder || this.cwd, path });
+    } catch (e) {
+      return this.notice(String(e), "error");
     }
-    await this.changeFolder(path);
+    this.state.panelFolder = dir;
+    this.state.changed();
+  }
+
+  /** A file clicked in the folder panel: its default app opens it. Programs and scripts are only shown in Explorer. */
+  private async openFile(path: string) {
+    const how = await invoke<"opened" | "revealed">("open_file", { path });
+    const name = path.split(/[\\/]/).pop() ?? path;
+    if (how === "revealed") this.notice(`${name} is a program or script, so it's shown in Explorer instead of being run.`);
+  }
+
+  private async browseFolder() {
+    const picked = await openDialog({ directory: true, multiple: false, defaultPath: this.state.panelFolder || this.cwd, title: "Show a folder" });
+    if (typeof picked === "string") await this.showFolder(picked);
   }
 
   /**
@@ -632,10 +642,10 @@ export class KiroPane {
     }
     if (dir.toLowerCase() === this.cwd.toLowerCase()) return this.notice(`Already working in ${dir}.`);
     const previous = this.cwd;
-    const wasChosen = this.state.folderChosen;
+    const shownBefore = this.state.panelFolder;
     this.cwd = dir;
     this.state.cwd = dir;
-    this.state.folderChosen = true;
+    this.state.panelFolder = dir;
     try {
       await this.newSession();
     } catch (e) {
@@ -644,7 +654,7 @@ export class KiroPane {
       this.notice(`Couldn't start a conversation in ${dir}: ${e instanceof AcpError ? e.rpc.message : e instanceof Error ? e.message : String(e)}`, "error");
       this.cwd = previous;
       this.state.cwd = previous;
-      this.state.folderChosen = wasChosen;
+      this.state.panelFolder = shownBefore;
       this.state.changed();
       try {
         await this.startSession();

@@ -186,6 +186,22 @@ body {
   text-overflow: ellipsis;
   cursor: default;
 }
+/* Files sit under the folders, in plain text: clicking one opens it in its own app. */
+.info-file-entry {
+  flex: none;
+  padding: 1px 7px;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 11px;
+  color: var(--c-text-muted);
+  text-align: left;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  cursor: default;
+}
+.info-file-entry:hover { color: var(--c-text); background: color-mix(in srgb, var(--c-text) 8%, transparent); border-radius: 3px; }
 .info-dir:hover { border-color: color-mix(in srgb, var(--c-success) 70%, transparent); background: color-mix(in srgb, var(--c-success) 12%, transparent); }
 
 /* Files Kiro changed this session, below the folder list. Newest first; scrolls when long. */

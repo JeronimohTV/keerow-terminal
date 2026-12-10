@@ -1,6 +1,6 @@
 [package]
 name = "keerow-terminal"
-version = "0.3.1"
+version = "0.4.1"
 description = "An unofficial, fan-made terminal for Kiro CLI"
 authors = ["JeronimohTV"]
 edition = "2024"
