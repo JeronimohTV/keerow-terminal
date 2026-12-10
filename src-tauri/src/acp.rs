@@ -102,6 +102,13 @@ pub struct Started {
     cwd: String,
 }
 
+/// Kiro's own launcher exports `KIRO_TRUST_CLASSIFIER_MODE=enforce`; a plain `kiro-cli acp` doesn't,
+/// and without it the engine refuses the "approve-for-me" preset ("Unknown policy preset"). So set it
+/// unless the user already chose a value.
+fn classifier_mode_default(current: Option<&std::ffi::OsStr>) -> Option<&'static str> {
+    current.is_none().then_some("enforce")
+}
+
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
@@ -127,6 +134,9 @@ pub fn acp_start(
             cmd.args(["--agent-engine", e]);
         }
         Some(_) => return Err("unknown engine".into()),
+    }
+    if let Some(mode) = classifier_mode_default(std::env::var_os("KIRO_TRUST_CLASSIFIER_MODE").as_deref()) {
+        cmd.env("KIRO_TRUST_CLASSIFIER_MODE", mode);
     }
     cmd.current_dir(&cwd)
         .stdin(Stdio::piped())
@@ -312,6 +322,12 @@ mod tests {
         assert_eq!(tail.lines().count(), STDERR_TAIL_LINES);
         assert!(tail.starts_with("line 13") && tail.ends_with("line 20"), "{tail}");
         assert_eq!(stderr_tail(&b""[..]), "");
+    }
+
+    #[test]
+    fn sets_the_classifier_mode_unless_the_user_has_one() {
+        assert_eq!(classifier_mode_default(None), Some("enforce"));
+        assert_eq!(classifier_mode_default(Some(std::ffi::OsStr::new("off"))), None);
     }
 
     #[test]

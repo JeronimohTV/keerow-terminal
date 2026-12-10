@@ -27,6 +27,7 @@ pub fn run() {
             acp::acp_reset,
             dirs::resolve_dir,
             dirs::list_dirs,
+            dirs::find_project_root,
             links::open_url,
             clipboard::clipboard_read,
             clipboard::clipboard_write,

@@ -12,6 +12,7 @@ import { PromptEditor } from "./kiro/prompt-input";
 import { fileChange, mergeToolInfo, renderToolCall, renderToolDetails, type ToolInfo } from "./kiro/tool-details";
 import { ActivityPanel, activityEntry } from "./kiro/activity";
 import { InfoPanel } from "./kiro/info-panel";
+import { READS_NEEDED, isWrite, outsidePaths } from "./kiro/project-hint";
 import type { Theme } from "./theme";
 import { el } from "./dom";
 
@@ -81,6 +82,8 @@ export class KiroPane {
   /** Everything right of the info panel: the log area above the HUD and prompt. */
   private main = el("div", "kiro-main");
   private log = el("div", "kiro-log");
+  /** True while the user is at the bottom of the log, so new output keeps it in view. */
+  private stickToEnd = true;
   private activity: ActivityPanel;
   private info: InfoPanel;
   private inputRow = el("div", "kiro-input-row");
@@ -107,6 +110,12 @@ export class KiroPane {
   private toolInfo = new Map<string, ToolInfo>();
   /** Tool calls already counted in the changed-files list (a "completed" update can repeat). */
   private recordedChanges = new Set<string>();
+  /** Tool calls already counted towards a "switch to this project" suggestion. */
+  private hintedTools = new Set<string>();
+  private hintReads = new Map<string, { root: string; reads: number }>();
+  private hintPending: string | null = null;
+  /** Projects already offered (and turned down, or taken), so the card doesn't come back. */
+  private hintDismissed = new Set<string>();
   private renderQueued = false;
   private promptObserver: ResizeObserver | null = null;
   /**
@@ -139,6 +148,7 @@ export class KiroPane {
     initialCwd?: string,
   ) {
     this.cwd = initialCwd ?? "";
+    this.state.folderChosen = !!initialCwd; // else it's just the home folder, which the panel doesn't list
     this.client = this.makeClient();
     this.activity = new ActivityPanel(theme.layout.activity?.position ?? "right", this.log);
     const info = theme.layout.info;
@@ -252,6 +262,9 @@ export class KiroPane {
     this.banner ??= buildBanner(this.theme);
     this.log.replaceChildren(this.banner.el, buildKiroHeader(this.engine));
     this.agentMsg = this.userMsg = this.thought = null;
+    this.hintedTools.clear();
+    this.hintReads.clear();
+    this.hintPending = null;
     this.activity.reset();
     this.working = null; // the reset cleared it
     this.tools.clear();
@@ -387,6 +400,15 @@ export class KiroPane {
     this.log.addEventListener("mouseup", () => {
       if (!window.getSelection()?.toString()) this.input.focus();
     });
+    // Remember whether the user is at the bottom *before* new output lands. Measuring after a tall
+    // block (a card, a long reply) has been added always looks "far from the bottom".
+    this.log.addEventListener("scroll", () => {
+      this.stickToEnd = this.log.scrollHeight - this.log.scrollTop - this.log.clientHeight < 80;
+    });
+    // The log shrinks when the prompt box grows; keep the end in view if we were following it.
+    new ResizeObserver(() => {
+      if (this.stickToEnd) this.log.scrollTop = this.log.scrollHeight;
+    }).observe(this.log);
   }
 
   private submit(text: string) {
@@ -525,6 +547,55 @@ export class KiroPane {
   }
 
   /**
+   * Kiro is working somewhere other than this pane's folder: remember it, and once it's clearly
+   * the project in use (one file change, or three reads) offer to switch when Kiro is idle.
+   */
+  private noteProjectHint(id: string) {
+    const info = this.toolInfo.get(id);
+    if (!info || this.replaying || this.hintedTools.has(id)) return;
+    const paths = outsidePaths(info, this.cwd);
+    if (!paths.length) return;
+    this.hintedTools.add(id);
+    const write = isWrite(info);
+    void (async () => {
+      const root: string | null = await invoke<string | null>("find_project_root", { path: paths[0] }).catch(() => null);
+      if (!root || this.quitting) return;
+      const key = root.toLowerCase();
+      if (this.hintDismissed.has(key) || key === this.cwd.toLowerCase()) return;
+      const seen = this.hintReads.get(key) ?? { root, reads: 0 };
+      if (!write) seen.reads++;
+      this.hintReads.set(key, seen);
+      if (write || seen.reads >= READS_NEEDED) {
+        this.hintPending = root;
+        if (!this.busy) void this.offerProject();
+      }
+    })();
+  }
+
+  private offering = false;
+
+  /** The "switch to this project?" card. Moving starts a new conversation, so it waits for Kiro to be idle. */
+  private async offerProject() {
+    const root = this.hintPending;
+    if (!root || this.offering || this.busy || this.replaying || this.quitting) return;
+    this.hintPending = null;
+    const key = root.toLowerCase();
+    if (this.hintDismissed.has(key) || key === this.cwd.toLowerCase()) return;
+    this.hintDismissed.add(key);
+    this.offering = true;
+    try {
+      const go = await this.choose(`Kiro is working in ${root}. Work there? This starts a new conversation.`, [
+        { label: "Switch folder", detail: root, value: true },
+        { label: "Not now", value: false },
+      ]);
+      if (go) await this.changeFolder(root);
+    } catch (e) {
+      this.notice(e instanceof AcpError ? e.rpc.message : e instanceof Error ? e.message : String(e), "error");
+    } finally {
+      this.offering = false;
+    }
+  }
+  /**
    * A folder clicked in the info panel. Moving starts a new conversation, so ask first
    * when there's one in progress; an empty conversation just moves.
    */
@@ -561,8 +632,10 @@ export class KiroPane {
     }
     if (dir.toLowerCase() === this.cwd.toLowerCase()) return this.notice(`Already working in ${dir}.`);
     const previous = this.cwd;
+    const wasChosen = this.state.folderChosen;
     this.cwd = dir;
     this.state.cwd = dir;
+    this.state.folderChosen = true;
     try {
       await this.newSession();
     } catch (e) {
@@ -571,6 +644,7 @@ export class KiroPane {
       this.notice(`Couldn't start a conversation in ${dir}: ${e instanceof AcpError ? e.rpc.message : e instanceof Error ? e.message : String(e)}`, "error");
       this.cwd = previous;
       this.state.cwd = previous;
+      this.state.folderChosen = wasChosen;
       this.state.changed();
       try {
         await this.startSession();
@@ -746,6 +820,7 @@ export class KiroPane {
       this.unresponsive = false;
     }
     this.root.classList.toggle("busy", busy);
+    if (!busy && this.hintPending) window.setTimeout(() => void this.offerProject(), 0);
     this.input.placeholder = busy ? "Working…  ·  Esc to cancel" : IDLE_PLACEHOLDER;
   }
 
@@ -967,6 +1042,7 @@ export class KiroPane {
     this.userMsg = null;
     this.endThought();
     this.toolInfo.set(u.toolCallId, mergeToolInfo(this.toolInfo.get(u.toolCallId), u));
+    this.noteProjectHint(u.toolCallId);
     const status: string = u.status ?? "pending";
     // "Tool name >" in the activity panel. The body (input, change, output) is built when opened.
     const { entry: row, head, body } = activityEntry("tool", u.title ?? "Tool call");
@@ -1011,6 +1087,7 @@ export class KiroPane {
     const row = this.tools.get(u.toolCallId);
     if (!row) return this.toolCall(u);
     this.toolInfo.set(u.toolCallId, mergeToolInfo(this.toolInfo.get(u.toolCallId), u));
+    this.noteProjectHint(u.toolCallId);
     if (u.status) {
       row.dataset.status = u.status;
       row.querySelector(".tool-status")!.textContent = TOOL_STATUS[u.status] ?? "○";
@@ -1035,7 +1112,7 @@ export class KiroPane {
       this.activity.turnDone(credits, secs);
       // A resume replays every turn_completion; plan usage is fetched once after it instead.
       if (!this.replaying) this.refreshUsage();
-      this.scrollToEnd();
+      this.scrollToEnd(!this.replaying);
     }
   }
 
@@ -1201,8 +1278,11 @@ export class KiroPane {
 
   /** Follow new output only if the user is already at (or near) the bottom. */
   private scrollToEnd(force = false) {
-    const nearBottom = this.log.scrollHeight - this.log.scrollTop - this.log.clientHeight < 80;
-    if (force || nearBottom) this.log.scrollTop = this.log.scrollHeight;
+    if (force) this.stickToEnd = true;
+    if (!this.stickToEnd) return;
+    this.log.scrollTop = this.log.scrollHeight;
+    // Cards and markdown can still settle their height after this frame.
+    if (force) requestAnimationFrame(() => this.stickToEnd && (this.log.scrollTop = this.log.scrollHeight));
   }
 
   get workingDir() {

@@ -146,7 +146,8 @@ export class InfoPanel {
       this.weatherTimer = window.setInterval(() => this.loadWeather(), WEATHER_TTL);
     }
     this.unsubscribe = state.subscribe(() => {
-      if (state.cwd !== this.shownCwd) this.loadFolder(state.cwd);
+      const folder = state.folderChosen ? state.cwd : ""; // nothing listed until a folder is picked
+      if (folder !== this.shownCwd) this.loadFolder(folder);
       this.renderChanged(state);
       this.renderLoaded(state);
     });
@@ -245,7 +246,7 @@ export class InfoPanel {
 
   private async loadFolder(cwd: string) {
     this.shownCwd = cwd;
-    this.path.textContent = cwd || "…";
+    this.path.textContent = cwd;
     this.path.title = cwd;
     if (!cwd) return this.list.replaceChildren();
     let names: string[];

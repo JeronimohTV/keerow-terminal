@@ -56,6 +56,8 @@ export function fileKey(path: string, cwd: string): string {
 export class KiroState {
   /** The folder this Kiro session works in. */
   cwd = "";
+  /** False until a folder was picked or given: the session then runs in the home folder, which isn't shown. */
+  folderChosen = false;
   config = new Map<string, ConfigOption>();
   /** Permission presets that currently apply (e.g. "approve-for-me"). */
   presets: string[] = [];

@@ -1,0 +1,56 @@
+import type { ToolInfo } from "./tool-details";
+
+/**
+ * Spotting that Kiro is working in a folder other than the pane's own, so the pane can offer to
+ * switch to it. Pure helpers only; the pane keeps the counts and shows the card.
+ */
+
+/** Tool kinds that change files. Anything else that names a path (read, search, ...) counts as a read. */
+const WRITE_KINDS = new Set(["edit", "delete", "move"]);
+
+/** Reads needed in one project before it's offered. A single write is enough on its own. */
+export const READS_NEEDED = 2;
+
+const ABSOLUTE = /^(?:[a-z]:[\\/]|[\\/][\\/])/i;
+
+/** Kiro's own config and scratch space: it reads these all the time, and they aren't places to work. */
+const IGNORED_SEGMENTS = ["appdata", "node_modules", ".git"];
+/** The user-level `.kiro` folder (steering, settings). A project's own `.kiro` folder is fine: it marks the project. */
+const USER_KIRO = /^[a-z]:\/users\/[^/]+\/\.kiro(\/|$)/;
+
+export function isWrite(info: ToolInfo): boolean {
+  return WRITE_KINDS.has(info.kind ?? "");
+}
+
+const slashed = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+
+export function isInside(path: string, folder: string): boolean {
+  const p = slashed(path);
+  const f = slashed(folder);
+  return p === f || p.startsWith(f + "/");
+}
+
+/** Every path a tool call names, as written by Kiro. */
+export function toolPaths(info: ToolInfo): string[] {
+  const out = new Set<string>();
+  const add = (v: unknown) => typeof v === "string" && v && out.add(v);
+  for (const l of info.locations ?? []) add(l?.path);
+  const input = (info.rawInput ?? {}) as Record<string, unknown>;
+  for (const k of ["path", "file_path", "filePath"]) add(input[k]);
+  if (Array.isArray(input.paths)) input.paths.forEach(add);
+  for (const c of info.content ?? []) if (c?.type === "diff") add(c.path);
+  return [...out];
+}
+
+/**
+ * Paths a tool call touched that are absolute, outside `cwd`, and worth a suggestion.
+ * Relative paths are resolved by Kiro against `cwd`, so they are always inside it.
+ */
+export function outsidePaths(info: ToolInfo, cwd: string): string[] {
+  return toolPaths(info).filter((p) => {
+    if (!ABSOLUTE.test(p) || p.startsWith("\\\\") || p.startsWith("//")) return false; // network shares aren't followed
+    if (cwd && isInside(p, cwd)) return false;
+    const s = slashed(p);
+    return !USER_KIRO.test(s) && !s.split("/").some((seg) => IGNORED_SEGMENTS.includes(seg));
+  });
+}

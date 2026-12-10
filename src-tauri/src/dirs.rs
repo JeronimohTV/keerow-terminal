@@ -74,6 +74,46 @@ pub fn resolve_dir(base: Option<String>, path: String) -> Result<String, String>
     checked_dir(base.as_deref(), &path).map(|p| p.display().to_string())
 }
 
+const PROJECT_MARKERS: [&str; 6] = [".git", ".kiro", "package.json", "Cargo.toml", "pyproject.toml", "go.mod"];
+const MAX_CLIMB: usize = 12;
+
+/// The project a file belongs to: the nearest folder above it with a marker (`.git`, `package.json`, ...),
+/// else the nearest existing folder around it. Never climbs to the home folder or a drive root, so a
+/// stray `.git` there doesn't make everything one project. `None` when the path isn't absolute or
+/// sits on a network share (checking would contact the host, as in `checked_dir`).
+pub fn project_root(path: &str, home: Option<&Path>) -> Option<PathBuf> {
+    let p = Path::new(path.trim().trim_matches('"'));
+    if !p.is_absolute() || is_network_path(p) {
+        return None;
+    }
+    let is_stop = |d: &Path| d.parent().is_none() || home.is_some_and(|h| h == d);
+    // The folder the file lives in (or the folder itself), as far as it exists.
+    let mut start = if p.is_dir() { Some(p) } else { p.parent() };
+    while let Some(d) = start {
+        if d.is_dir() {
+            break;
+        }
+        start = d.parent();
+    }
+    let start = start?;
+    let mut dir = start;
+    for _ in 0..MAX_CLIMB {
+        if is_stop(dir) {
+            break;
+        }
+        if PROJECT_MARKERS.iter().any(|m| dir.join(m).exists()) {
+            return Some(dir.to_path_buf());
+        }
+        dir = dir.parent()?;
+    }
+    Some(start.to_path_buf())
+}
+
+#[tauri::command(async)]
+pub fn find_project_root(path: String) -> Option<String> {
+    let home = home().ok();
+    project_root(&path, home.as_deref()).map(|p| dunce::simplified(&p).display().to_string())
+}
 const MAX_LISTED: usize = 500;
 
 /// Visible subfolders of `path`, sorted by name. Hidden and system folders are left out, like
@@ -178,6 +218,30 @@ mod tests {
             .success();
         assert!(ok, "mklink /J failed");
         root
+    }
+
+    #[test]
+    fn finds_the_project_root_of_a_file() {
+        let root = std::env::temp_dir().join(format!("keerow-root-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("proj").join(".git")).unwrap();
+        std::fs::create_dir_all(root.join("proj").join("src").join("deep")).unwrap();
+        std::fs::create_dir_all(root.join("loose")).unwrap();
+        let file = root.join("proj").join("src").join("deep").join("new-file.rs"); // doesn't exist yet
+        assert_eq!(project_root(file.to_str().unwrap(), Some(&root)), Some(root.join("proj")));
+        // No marker anywhere: the file's own folder.
+        let loose = root.join("loose").join("a.txt");
+        assert_eq!(project_root(loose.to_str().unwrap(), Some(&root)), Some(root.join("loose")));
+        // A Kiro-only project (just a .kiro folder) counts, so a steering file inside it finds the project root.
+        std::fs::create_dir_all(root.join("kiro-only").join(".kiro").join("steering")).unwrap();
+        let steering = root.join("kiro-only").join(".kiro").join("steering").join("x.md");
+        assert_eq!(project_root(steering.to_str().unwrap(), Some(&root)), Some(root.join("kiro-only")));
+        // The home folder itself is never a project, even with a marker in it.
+        std::fs::create_dir_all(root.join(".git")).unwrap();
+        assert_eq!(project_root(loose.to_str().unwrap(), Some(&root)), Some(root.join("loose")));
+        assert_eq!(project_root("relative\\x.txt", None), None);
+        assert_eq!(project_root("\\\\server\\share\\x.txt", None), None);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[cfg(windows)]
