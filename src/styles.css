@@ -356,6 +356,10 @@ a.md-link:hover { text-decoration-color: currentColor; }
 .card-btn:hover, .card-btn:focus-visible { border-color: var(--c-accent-soft); outline: none; }
 .card-btn.allow:hover, .card-btn.allow:focus-visible { border-color: var(--c-success); }
 .card-btn.reject:hover, .card-btn.reject:focus-visible { border-color: var(--c-error); }
+/* Picked with the arrow keys: Enter takes it. Filled, so it reads differently from a hover. */
+.card-btn.selected { border-color: var(--c-accent-soft); background: color-mix(in srgb, var(--c-accent) 16%, var(--c-surface)); }
+.card-btn.allow.selected { border-color: var(--c-success); background: color-mix(in srgb, var(--c-success) 16%, var(--c-surface)); }
+.card-btn.reject.selected { border-color: var(--c-error); background: color-mix(in srgb, var(--c-error) 16%, var(--c-surface)); }
 .card-answer { color: var(--c-text-muted); font-size: 13px; }
 
 /* Info tables (/context, /tools, /help, ...). */

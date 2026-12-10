@@ -1201,6 +1201,15 @@ export class KiroPane {
       // must never approve a tool. Every such key goes on to the prompt and restarts the wait.
       let armedAt = kind === "perm" ? performance.now() + PERM_KEY_GRACE_MS : 0;
       const armed = () => performance.now() >= armedAt;
+      // The option the arrow keys have picked, which Enter takes. An approval card starts with none,
+      // so Enter on its own never approves anything; a picker starts on its current option.
+      const buttons: HTMLButtonElement[] = [];
+      let selected = -1;
+      const select = (i: number) => {
+        selected = i;
+        buttons.forEach((b, j) => b.classList.toggle("selected", j === i));
+        if (kind === "choice") buttons[i]?.focus(); // an approval card keeps focus itself, for the typing pass-through
+      };
       options.forEach((opt, i) => {
         const b = el("button", `card-btn ${opt.tone ?? ""}${opt.current ? " current" : ""}`);
         b.append(el("kbd", "", i < 9 ? String(i + 1) : " "), ` ${opt.label}`);
@@ -1210,6 +1219,7 @@ export class KiroPane {
           if (e.detail === 0 && !armed()) return;
           done(opt.value, opt.label);
         });
+        buttons.push(b);
         list.append(b);
       });
       // Number keys pick an option while the card has focus; Esc cancels a picker.
@@ -1226,6 +1236,19 @@ export class KiroPane {
         }
         // Other shortcuts (Ctrl+Shift+T, Alt+Arrow, ...) are never an answer.
         if (e.ctrlKey || e.altKey || e.metaKey) return;
+        // Arrow keys move the selection, Enter takes it. On an approval card they wait for the same
+        // pause as the number keys, so keys meant for the prompt can't pick or approve anything.
+        const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key];
+        if (step && armed()) {
+          e.preventDefault();
+          if (!e.repeat || kind === "choice") select(selected < 0 ? (step > 0 ? 0 : buttons.length - 1) : (selected + step + buttons.length) % buttons.length);
+          return;
+        }
+        if (e.key === "Enter" && selected >= 0 && armed() && !e.repeat) {
+          e.preventDefault();
+          done(options[selected].value, options[selected].label);
+          return;
+        }
         const opt = options[Number(e.key) - 1];
         if (kind === "perm" && (!armed() || e.repeat || !opt)) {
           // Still typing (or a held key): the text belongs in the prompt, and the card waits again.
@@ -1248,10 +1271,10 @@ export class KiroPane {
           done(null, "Cancelled");
         }
       });
-      // A picker focuses its current option so Enter keeps it. An approval card focuses the card
-      // itself, never an option button, so a stray Enter or Space can't approve anything.
+      // A picker selects (and focuses) its current option so Enter keeps it. An approval card focuses
+      // the card itself with nothing selected, so a stray Enter or Space can't approve anything.
       if (kind === "perm") card.focus();
-      else ((list.querySelector(".current") ?? list.firstElementChild) as HTMLElement | null)?.focus();
+      else select(Math.max(0, options.findIndex((o) => o.current)));
     });
   }
 
