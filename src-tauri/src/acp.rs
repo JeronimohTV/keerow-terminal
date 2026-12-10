@@ -216,9 +216,15 @@ fn read_lines<R: BufRead>(mut reader: R, max: usize, mut on_line: impl FnMut(Str
             }
             continue;
         }
-        let line = String::from_utf8_lossy(&buf);
-        let line = line.trim_end_matches(['\r', '\n']);
-        if !line.trim().is_empty() && !on_line(line.to_string()) {
+        // Valid UTF-8 (every real ACP line) becomes the String without copying: the buffer is handed
+        // over as it is. Only a line with invalid bytes takes the lossy, copying path.
+        let mut line = match String::from_utf8(std::mem::take(&mut buf)) {
+            Ok(s) => s,
+            Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+        };
+        let end = line.trim_end_matches(['\r', '\n']).len();
+        line.truncate(end);
+        if !line.trim().is_empty() && !on_line(line) {
             return;
         }
     }

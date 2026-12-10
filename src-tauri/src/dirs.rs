@@ -37,12 +37,28 @@ pub fn checked_dir(base: Option<&str>, path: &str) -> Result<PathBuf, String> {
             _ => p.to_path_buf(),
         }
     };
+    // A network path (\\server\share, or the \\?\ and \\.\ device forms) would make Windows contact
+    // that host just to check it, sending this user's credentials (NTLM) to whoever answers. A share
+    // mapped to a drive letter still works.
+    if is_network_path(&candidate) {
+        return Err(format!(
+            "Network paths like {} aren't supported. Map the share to a drive letter and use that instead.",
+            candidate.display()
+        ));
+    }
     // dunce gives a normal "C:\..." path instead of Windows' "\\?\C:\..." form.
     let dir = dunce::canonicalize(&candidate).map_err(|_| format!("Folder not found: {}", candidate.display()))?;
     if !dir.is_dir() {
         return Err(format!("Not a folder: {}", dir.display()));
     }
     Ok(dir)
+}
+
+/// `\\server\share`, `//server/share`, `\\?\…` or `\\.\…`: anything that starts with two slashes.
+fn is_network_path(p: &Path) -> bool {
+    let s = p.as_os_str().to_string_lossy();
+    let b = s.as_bytes();
+    b.len() >= 2 && matches!(b[0], b'\\' | b'/') && matches!(b[1], b'\\' | b'/')
 }
 
 /// The folder a pane should start in: the requested one if valid, otherwise the home folder.
@@ -119,6 +135,21 @@ mod tests {
         assert!(err.contains(r"C:\Windows"), "{err}");
         assert!(checked_dir(Some(&home), r"C:\Windows").is_ok());
         assert!(checked_dir(Some(&home), "C:/Windows").is_ok());
+    }
+
+    /// Refused before any disk or network access: 10.255.255.1 doesn't answer, so a lookup would take ~20 s.
+    #[test]
+    fn rejects_network_paths_without_contacting_the_host() {
+        let start = std::time::Instant::now();
+        for p in [r"\\10.255.255.1\x", "//10.255.255.1/x", r"\\?\UNC\10.255.255.1\x", r"\\.\pipe\x"] {
+            let err = checked_dir(None, p).unwrap_err();
+            assert!(err.contains("Network paths"), "{p}: {err}");
+        }
+        // Reached through a relative path from a network base, too.
+        assert!(checked_dir(Some(r"\\10.255.255.1\x"), "sub").unwrap_err().contains("Network paths"));
+        assert!(start.elapsed() < std::time::Duration::from_secs(2), "took {:?}", start.elapsed());
+        // Local paths still work.
+        assert!(checked_dir(None, r"C:\Windows").is_ok());
     }
 
     /// A scratch folder under %TEMP% with one of each kind of subfolder.
