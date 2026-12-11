@@ -9,6 +9,7 @@ import { KiroHud, DEFAULT_HUD_ITEMS } from "./kiro/hud";
 import { BUILTIN_COMMANDS, UNAVAILABLE_MESSAGE, findBuiltin, type Choice, type CommandContext } from "./kiro/commands";
 import { SlashMenu, type MenuEntry } from "./kiro/autocomplete";
 import { PromptEditor } from "./kiro/prompt-input";
+import { consentAnswer, consentOf, durationChoices, ruleChoices } from "./kiro/consent";
 import { fileChange, mergeToolInfo, renderToolCall, renderToolDetails, type ToolInfo } from "./kiro/tool-details";
 import { ActivityPanel, activityEntry } from "./kiro/activity";
 import { InfoPanel } from "./kiro/info-panel";
@@ -148,7 +149,6 @@ export class KiroPane {
     initialCwd?: string,
   ) {
     this.cwd = initialCwd ?? "";
-    this.state.panelFolder = initialCwd ?? ""; // else it's just the home folder, which the panel doesn't list
     this.client = this.makeClient();
     this.activity = new ActivityPanel(theme.layout.activity?.position ?? "right", this.log);
     const info = theme.layout.info;
@@ -264,6 +264,7 @@ export class KiroPane {
     this.agentMsg = this.userMsg = this.thought = null;
     this.hintedTools.clear();
     this.hintReads.clear();
+    this.hintDismissed.clear(); // a new conversation can offer the same project again
     this.hintPending = null;
     this.activity.reset();
     this.working = null; // the reset cleared it
@@ -1131,8 +1132,9 @@ export class KiroPane {
       // A session we've left (/clear, /cd, a resume, a folder click) can still ask: never show its
       // card, as approving would run a tool from a conversation that's no longer on screen.
       if (!this.isCurrent(params?.sessionId)) return { outcome: { outcome: "cancelled" } };
-      const optionId = await this.askPermission(params);
-      return { outcome: optionId ? { outcome: "selected", optionId } : { outcome: "cancelled" } };
+      const answer = await this.askPermission(params);
+      if (!answer) return { outcome: { outcome: "cancelled" } };
+      return { outcome: { outcome: "selected", optionId: answer.optionId }, ...(answer.meta ? { _meta: answer.meta } : {}) };
     }
     throw new AcpError({ code: -32601, message: `keerow-terminal doesn't support ${method}` });
   }
@@ -1141,19 +1143,41 @@ export class KiroPane {
    * Shows an approval card. Never answers on its own: only a click (or cancelling the turn) resolves it.
    * Kiro's request only names the tool, so the card adds the command, paths and diff Kiro sent earlier.
    */
-  private askPermission(params: any): Promise<string | null> {
+  private async askPermission(params: any): Promise<{ optionId: string; meta?: unknown } | null> {
     const options: PermissionOption[] = params.options ?? [];
     const id = params.toolCall?.toolCallId;
     const info = mergeToolInfo(id ? this.toolInfo.get(id) : undefined, params.toolCall ?? {});
-    return this.card(
+    const optionId = await this.card(
       "perm",
       info.title ?? "Kiro wants to run a tool",
       options.map((o) => ({ label: o.name, value: o.optionId, tone: o.kind.startsWith("reject") ? "reject" : "allow" })),
       this.openPermissions,
       renderToolDetails(info),
     );
+    if (!optionId) return null;
+    // "Always allow" / "Always deny": ask what the rule covers and for how long. Left unanswered,
+    // Kiro saves only this exact file or command, for this conversation.
+    const kind = options.find((o) => o.optionId === optionId)?.kind;
+    const consent = consentOf(params);
+    if (!consent || !consent.saveable || (kind !== "allow_always" && kind !== "reject_always")) return { optionId };
+    const verb = kind === "allow_always" ? "Always allow" : "Always deny";
+    const rule = await this.choose(
+      `${verb}: what?`,
+      ruleChoices(consent).map((r) => ({ label: r.label, detail: r.detail, value: r.resource })),
+    );
+    if (rule === null) return null;
+    const durations = durationChoices(consent);
+    let scope = durations[0]?.scope ?? "session";
+    if (durations.length > 1) {
+      const picked = await this.choose(
+        `${verb}: for how long?`,
+        durations.map((d) => ({ label: d.label, detail: d.detail, value: d.scope })),
+      );
+      if (picked === null) return null;
+      scope = picked;
+    }
+    return { optionId, meta: consentAnswer(consent, scope, rule) };
   }
-
   /** Inline picker for slash commands. Esc dismisses it. */
   private choose<T>(title: string, choices: Choice<T>[]): Promise<T | null> {
     return this.card(

@@ -30,6 +30,23 @@ export function isInside(path: string, folder: string): boolean {
   return p === f || p.startsWith(f + "/");
 }
 
+/**
+ * Absolute paths written inside a shell command, quoted or not (`Get-ChildItem "D:\My Dir"`, `cat D:/x/a.md`).
+ * A path with a wildcard stops at the folder before it. Unquoted paths end at the first space.
+ */
+export function commandPaths(command: string): string[] {
+  const out = new Set<string>();
+  const add = (raw: string) => {
+    let p = raw.replace(/[),;.]+$/, "");
+    const wild = p.search(/[*?]/);
+    if (wild !== -1) p = p.slice(0, Math.max(p.lastIndexOf("\\", wild), p.lastIndexOf("/", wild)));
+    if (/^[a-z]:[\\/]./i.test(p)) out.add(p);
+  };
+  for (const m of command.matchAll(/(["'])([a-z]:[\\/][^"'\r\n]*?)\1/gi)) add(m[2]!);
+  for (const m of command.matchAll(/(?<![\w"'])[a-z]:[\\/][^\s"'|;&<>]*/gi)) add(m[0]);
+  return [...out];
+}
+
 /** Every path a tool call names, as written by Kiro. */
 export function toolPaths(info: ToolInfo): string[] {
   const out = new Set<string>();
@@ -38,6 +55,9 @@ export function toolPaths(info: ToolInfo): string[] {
   const input = (info.rawInput ?? {}) as Record<string, unknown>;
   for (const k of ["path", "file_path", "filePath"]) add(input[k]);
   if (Array.isArray(input.paths)) input.paths.forEach(add);
+  // A shell call names its folder in `cwd` and its files in the command text.
+  add(input.cwd);
+  if (typeof input.command === "string") commandPaths(input.command).forEach(add);
   for (const c of info.content ?? []) if (c?.type === "diff") add(c.path);
   return [...out];
 }

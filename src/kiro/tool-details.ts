@@ -131,14 +131,31 @@ export interface FileChange {
 }
 
 /**
+ * Kiro sometimes sends a path as a `file:///C:/My%20Dir/a.ts` URI. Turn it into a plain path
+ * (`C:/My Dir/a.ts`, or `//host/share/a.ts` for a UNC one); anything else is returned as it came.
+ */
+export function uriToPath(p: string): string {
+  if (!/^file:\/\//i.test(p)) return p;
+  let rest = p.replace(/^file:\/\//i, "");
+  try {
+    rest = decodeURIComponent(rest);
+  } catch {
+    // A stray "%" that isn't a code: keep the text as sent.
+  }
+  if (/^\/[a-z]:/i.test(rest)) return rest.slice(1); // file:///C:/x → C:/x (also file:///d%3A/x)
+  return rest.startsWith("/") ? rest : `//${rest}`; // file://host/share → //host/share
+}
+
+/**
  * The file a finished tool call changed, if it changed one: from Kiro's diff when it sent one,
  * otherwise from the tool's input. Line counts come from the same diff the cards show.
  */
 export function fileChange(info: ToolInfo): FileChange | null {
   const input = info.rawInput ?? {};
   const diff = info.content?.find((c) => c?.type === "diff");
-  const path = str(diff?.path) ?? info.locations?.[0]?.path ?? str(input.path) ?? str(input.file_path) ?? str(input.filePath);
-  if (!path) return null;
+  const raw = str(diff?.path) ?? info.locations?.[0]?.path ?? str(input.path) ?? str(input.file_path) ?? str(input.filePath);
+  if (!raw) return null;
+  const path = uriToPath(raw);
   if (info.kind === "delete") return { path, change: "deleted", added: 0, removed: 0 };
   if (info.kind === "move") return { path, change: "moved", added: 0, removed: 0 };
   const oldStr = str(input.oldStr) ?? str(input.old_str) ?? str(input.oldText);
