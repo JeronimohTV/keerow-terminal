@@ -133,18 +133,25 @@ export class ShellPane implements Pane {
     this.wireInput();
     this.term.textarea?.addEventListener("focus", () => this.events.onFocus?.());
     this.term.onTitleChange((title) => this.events.onTitle?.(title));
-    // OSC 7777;keerow;open-kiro;<token>;<base64 folder> comes from the `kiro-cli` function in the
-    // shell's startup script. It's only honoured with this shell's secret token, so a program's
+    // OSC 7777;keerow;open-kiro;<token>;<base64 folder> comes from the `kiro-cli` function in
+    // PowerShell's startup script; OSC 7777;keerow;open-kiro-path;<token>;<folder as text> from the
+    // kiro-cli script that Command Prompt and Git Bash run (the folder is everything after the token,
+    // `;` included). Either is only honoured with this shell's secret token, so a program's
     // output can't fake it and close the shell.
     this.term.parser.registerOscHandler(7777, (data) => {
-      const [app, action, token, b64] = data.split(";");
-      if (app !== "keerow" || action !== "open-kiro") return false;
-      if (!this.token || token !== this.token || !b64) return true; // swallow fakes silently
+      const [app, action, token, ...rest] = data.split(";");
+      if (app !== "keerow" || (action !== "open-kiro" && action !== "open-kiro-path")) return false;
+      const arg = rest.join(";");
+      if (!this.token || token !== this.token || !arg) return true; // swallow fakes silently
       let folder: string;
-      try {
-        folder = new TextDecoder().decode(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)));
-      } catch {
-        return true; // malformed
+      if (action === "open-kiro-path") {
+        folder = arg;
+      } else {
+        try {
+          folder = new TextDecoder().decode(Uint8Array.from(atob(arg), (c) => c.charCodeAt(0)));
+        } catch {
+          return true; // malformed
+        }
       }
       // Opening Kiro disposes this terminal, which xterm is still parsing: do it after this write.
       setTimeout(() => {

@@ -12,16 +12,20 @@ import { PromptEditor } from "./kiro/prompt-input";
 import { consentAnswer, consentOf, durationChoices, ruleChoices } from "./kiro/consent";
 import { fileChange, mergeToolInfo, renderToolCall, renderToolDetails, type ToolInfo } from "./kiro/tool-details";
 import { ActivityPanel, activityEntry } from "./kiro/activity";
-import { InfoPanel } from "./kiro/info-panel";
+import { InfoPanel, SHOW_SESSION_LIST } from "./kiro/info-panel";
 import { READS_NEEDED, isInside, isWrite, outsidePaths } from "./kiro/project-hint";
 import type { Theme } from "./theme";
 import { el } from "./dom";
+
+export type KiroActivity = "idle" | "busy" | "waiting";
 
 export interface KiroPaneEvents {
   /** Status text for the status bar. */
   onStatus?: (text: string, running: boolean) => void;
   onTitle?: (title: string) => void;
   onFocus?: () => void;
+  /** What Kiro is doing: nothing, working on a turn, or waiting for the user to answer an approval card. */
+  onActivity?: (state: KiroActivity) => void;
   /** The user quit (/quit, Ctrl+D) or the agent exited. The owner turns this pane into a shell. */
   onQuit?: (reason: string | null) => void;
 }
@@ -88,6 +92,8 @@ export class KiroPane {
   private activity: ActivityPanel;
   private info: InfoPanel;
   private inputRow = el("div", "kiro-input-row");
+  /** A thin moving bar on the prompt area's top line while Kiro CLI is connecting. */
+  private loadingBar = el("div", "kiro-loading");
   private input = el("textarea", "kiro-input");
 
   // Current streaming targets for the turn in progress.
@@ -155,7 +161,7 @@ export class KiroPane {
     this.info = new InfoPanel(
       info?.position ?? "left",
       this.state,
-      { onFolder: (p) => this.fromPanel(this.showFolder(p)), onBrowse: () => this.fromPanel(this.browseFolder()), onFile: (p) => this.fromPanel(this.openFile(p)), onChangedFile: (id) => this.revealTool(id) },
+      { onFolder: (p) => this.fromPanel(this.showFolder(p)), onBrowse: () => this.fromPanel(this.browseFolder()), onOpenFolder: (p) => this.fromPanel(this.openFolder(p)), onFile: (p) => this.fromPanel(this.openFile(p)), onChangedFile: (id) => this.revealTool(id), onSession: (id) => (this.busy ? this.notice(SWITCH_WHILE_BUSY, "error") : void this.loadSession(id)), onDeleteSession: (id) => void this.deleteSession(id) },
       info?.weather ?? true,
     );
     const hud = theme.layout.hud;
@@ -194,7 +200,8 @@ export class KiroPane {
     this.body.append(this.log);
     if (this.activity.position === "left") this.body.prepend(this.activity.el);
     else if (this.activity.position === "right") this.body.append(this.activity.el);
-    this.main.append(this.body, this.inputRow);
+    this.loadingBar.hidden = true;
+    this.main.append(this.body, this.inputRow, this.loadingBar);
     this.root.append(this.main);
     if (this.info.position === "left") this.root.prepend(this.info.el);
     else if (this.info.position === "right") this.root.append(this.info.el);
@@ -289,6 +296,7 @@ export class KiroPane {
   private async connect() {
     this.status("Starting Kiro CLI");
     const client = this.client;
+    this.loadingBar.hidden = false;
     try {
       const { cwd } = await client.start(this.engine === "v2" ? "v2" : undefined, this.cwd || undefined);
       this.cwd = cwd;
@@ -306,6 +314,9 @@ export class KiroPane {
       if (e instanceof ClientStopped || client !== this.client || this.quitting) return;
       this.notice(e instanceof Error ? e.message : String(e), "error");
       this.status("Kiro CLI unavailable");
+    } finally {
+      // A newer connect (restart, engine switch) owns the bar now.
+      if (client === this.client) this.loadingBar.hidden = true;
     }
   }
 
@@ -325,6 +336,34 @@ export class KiroPane {
     this.state.setPresetStores(session._meta?.kiro?.presetStores);
     this.status();
     this.refreshUsage();
+    void this.refreshSessions();
+  }
+
+  /** The saved conversations in Kiro's working folder, for the info panel. A failure just leaves the old list. */
+  private async refreshSessions() {
+    if (!SHOW_SESSION_LIST) return;
+    const client = this.client;
+    const cwd = this.cwd;
+    try {
+      const res = await client.request<{ sessions?: any[] }>("session/list", { cwd });
+      if (client !== this.client || cwd !== this.cwd) return; // the folder or engine changed meanwhile
+      this.state.sessions = (res?.sessions ?? []).slice(0, 50).map((s) => ({ id: String(s.sessionId), title: String(s.title ?? ""), updatedAt: String(s.updatedAt ?? "") }));
+    } catch {
+      return;
+    }
+    this.state.currentSessionId = this.sessionId ?? "";
+    this.state.changed();
+  }
+
+  /** Delete a saved conversation (never the one this pane is in) and redraw the list. */
+  private async deleteSession(sessionId: string) {
+    if (sessionId === this.sessionId) return;
+    try {
+      await this.client.request("session/delete", { sessionId, cwd: this.cwd });
+    } catch (e) {
+      this.notice(e instanceof AcpError ? e.rpc.message : e instanceof Error ? e.message : String(e), "error");
+    }
+    void this.refreshSessions();
   }
 
   /**
@@ -528,9 +567,13 @@ export class KiroPane {
       // Switching conversation mid-turn would mix the old turn's ending into the new log, so wait (as changeFolder does).
       newSession: async (p) => (this.busy ? this.notice(SWITCH_WHILE_BUSY, "error") : this.newSession(p)),
       loadSession: async (id) => (this.busy ? this.notice(SWITCH_WHILE_BUSY, "error") : this.loadSession(id)),
-      setTitle: (t) => this.events.onTitle?.(t),
+      setTitle: (t) => {
+        this.events.onTitle?.(t);
+        void this.refreshSessions(); // a rename shows in the list
+      },
       changeFolder: (p) => this.changeFolder(p),
       lastResponses: (n) => this.responses.slice(-n).reverse(),
+      clearHistory: () => this.editor.clearHistory(),
       copy: (t) => invoke("clipboard_write", { text: t }),
       quit: () => this.quit(),
       commands: () => this.menuEntries().map((m) => ({ name: m.name, description: m.description, available: m.available })),
@@ -616,6 +659,11 @@ export class KiroPane {
     const how = await invoke<"opened" | "revealed">("open_file", { path });
     const name = path.split(/[\\/]/).pop() ?? path;
     if (how === "revealed") this.notice(`${name} is a program or script, so it's shown in Explorer instead of being run.`);
+  }
+
+  /** A folder Ctrl+clicked in the folder panel: it opens in File Explorer. The panel and the chat stay as they are. */
+  private async openFolder(path: string) {
+    await invoke("open_folder", { path });
   }
 
   private async browseFolder() {
@@ -707,6 +755,7 @@ export class KiroPane {
       this.prune(); // a long session's replay can be bigger than the limits
       this.replaying = false;
       this.refreshUsage();
+      void this.refreshSessions();
       this.setBusy(false);
       this.status();
     }
@@ -824,6 +873,16 @@ export class KiroPane {
     this.scrollToEnd(true);
   }
 
+  private activityState: KiroActivity = "idle";
+
+  /** Tell the owner when Kiro starts or stops working, or starts or stops waiting on an approval card. */
+  private reportActivity() {
+    const state: KiroActivity = this.openPermissions.size ? "waiting" : this.busy ? "busy" : "idle";
+    if (state === this.activityState) return;
+    this.activityState = state;
+    this.events.onActivity?.(state);
+  }
+
   private setBusy(busy: boolean) {
     this.busy = busy;
     if (!busy) {
@@ -833,6 +892,7 @@ export class KiroPane {
     this.root.classList.toggle("busy", busy);
     if (!busy && this.hintPending) window.setTimeout(() => void this.offerProject(), 0);
     this.input.placeholder = busy ? "Working…  ·  Esc to cancel" : IDLE_PLACEHOLDER;
+    this.reportActivity();
   }
 
   private endStreams() {
@@ -1122,7 +1182,10 @@ export class KiroPane {
       const secs = typeof k.elapsedTime === "number" ? k.elapsedTime / 1000 : null;
       this.activity.turnDone(credits, secs);
       // A resume replays every turn_completion; plan usage is fetched once after it instead.
-      if (!this.replaying) this.refreshUsage();
+      if (!this.replaying) {
+        this.refreshUsage();
+        void this.refreshSessions(); // the conversation now exists on disk, and may have a title
+      }
       this.scrollToEnd(!this.replaying);
     }
   }
@@ -1214,12 +1277,14 @@ export class KiroPane {
         if (answered) return;
         answered = true;
         open.delete(cancel);
+        if (open === this.openPermissions) this.reportActivity();
         list.replaceChildren(el("span", "card-answer", label));
         card.classList.add("answered");
         this.input.focus();
         resolve(value);
       };
       open.add(cancel);
+      if (open === this.openPermissions) this.reportActivity();
       // An approval card takes focus so its number keys work, but it only starts listening once
       // the user has stopped typing for a moment: keys before that were meant for the prompt, and
       // must never approve a tool. Every such key goes on to the prompt and restarts the wait.

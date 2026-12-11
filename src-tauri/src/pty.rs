@@ -302,6 +302,77 @@ function global:kiro-cli {
 }
 "#;
 
+/// `kiro-cli` for Command Prompt and Git Bash, which have no startup script of ours: two small
+/// scripts in a folder that goes first on the shell's PATH. Typing `kiro-cli` or `kiro-cli chat` on its
+/// own prints the private open-kiro OSC (token, then the folder as plain text, closed with ST);
+/// anything else runs the real CLI found further along PATH, and `--classic` runs Kiro's own interface
+/// (`chat`), as in PowerShell. Unlike PowerShell's function these need the token in the shell's
+/// environment for as long as the shell lives, so programs started there can read it too.
+const SHIM_CMD: &str = r#"@echo off
+setlocal
+if "%~1"=="" goto open
+if /i "%~1"=="chat" if "%~2"=="" goto open
+goto real
+:open
+if "%KEEROW_TOKEN%"=="" goto real
+for /f %%a in ('echo prompt $E^|cmd') do set "ESC=%%a"
+<nul set /p "=%ESC%]7777;keerow;open-kiro-path;%KEEROW_TOKEN%;%CD%%ESC%\"
+exit /b 0
+:real
+set "REAL="
+for /f "delims=" %%i in ('where kiro-cli 2^>nul') do if not defined REAL if /i not "%%~dpi"=="%~dp0" set "REAL=%%i"
+if not defined REAL (
+  echo kiro-cli is not installed or not on PATH.>&2
+  exit /b 1
+)
+set "ARGS=%*"
+if defined ARGS (
+  set "ARGS=%ARGS:--classic=%"
+  if "%ARGS: =%"=="" set "ARGS=chat"
+)
+call "%REAL%" %ARGS%
+exit /b %errorlevel%
+"#;
+
+const SHIM_BASH: &str = r#"#!/usr/bin/env bash
+if { [ $# -eq 0 ] || { [ $# -eq 1 ] && [ "$1" = chat ]; }; } && [ -n "$KEEROW_TOKEN" ]; then
+  printf '\033]7777;keerow;open-kiro-path;%s;%s\033\\' "$KEEROW_TOKEN" "$(pwd -W)"
+  exit 0
+fi
+self="$(cd "$(dirname "$0")" && pwd)"
+args=()
+for a in "$@"; do [ "$a" = --classic ] || args+=("$a"); done
+[ $# -gt 0 ] && [ ${#args[@]} -eq 0 ] && args=(chat)
+real=""
+IFS=: read -ra dirs <<<"$PATH"
+for d in "${dirs[@]}"; do
+  [ "$(cd "$d" 2>/dev/null && pwd)" = "$self" ] && continue
+  for n in kiro-cli.exe kiro-cli.cmd kiro-cli; do
+    if [ -f "$d/$n" ]; then real="$d/$n"; break 2; fi
+  done
+done
+if [ -z "$real" ]; then echo "kiro-cli is not installed or not on PATH." >&2; exit 1; fi
+case "$real" in
+  *.cmd) exec cmd //c "$(cygpath -w "$real")" "${args[@]}" ;;
+  *) exec "$real" "${args[@]}" ;;
+esac
+"#;
+
+/// The folder holding the two shims, written once per run. None if it can't be written: the shell
+/// then just has no `kiro-cli` hook, which is only a convenience.
+fn shim_dir() -> Option<PathBuf> {
+    static DIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("dev.jeronimohtv.keerow-terminal").join("shims");
+        std::fs::create_dir_all(&dir).ok()?;
+        // Batch files need CRLF line ends; the bash script must keep plain LF.
+        std::fs::write(dir.join("kiro-cli.cmd"), SHIM_CMD.replace('\n', "\r\n")).ok()?;
+        std::fs::write(dir.join("kiro-cli"), SHIM_BASH).ok()?;
+        Some(dir)
+    })
+    .clone()
+}
+
 /// PowerShell's -EncodedCommand takes base64 of UTF-16LE text, which avoids
 /// any quoting problems on the command line.
 fn encode_command(script: &str) -> String {
@@ -317,6 +388,24 @@ fn encode_command(script: &str) -> String {
     out
 }
 
+/// Gives a shell its open-kiro token and the shim folder at the front of its PATH. Returns the token
+/// (empty when the shim folder couldn't be written, so the pane ignores any open-kiro request).
+/// The PATH is the one the shell would have got anyway (the builder starts from Windows' own
+/// system and user settings, not from this app's environment), with only the shim folder added.
+fn shell_with_shim(cmd: &mut CommandBuilder) -> Result<String, String> {
+    let Some(dir) = shim_dir() else { return Ok(String::new()) };
+    let token = new_token()?;
+    let mut paths = vec![dir];
+    if let Some(existing) = cmd.get_env("PATH") {
+        paths.extend(std::env::split_paths(existing));
+    }
+    if let Ok(joined) = std::env::join_paths(paths) {
+        cmd.env("PATH", joined);
+        cmd.env("KEEROW_TOKEN", &token);
+        return Ok(token);
+    }
+    Ok(String::new())
+}
 // Tauri commands take their injected handles (app, state) as arguments too; grouping the
 // rest into a struct would only change the shape the frontend sends.
 #[allow(clippy::too_many_arguments)]
@@ -350,8 +439,10 @@ pub fn pty_spawn(
         ShellKind::Bash => {
             cmd.args(["--login", "-i"]);
             cmd.env("TERM", "xterm-256color");
+            token = shell_with_shim(&mut cmd)?;
         }
-        ShellKind::Cmd | ShellKind::Wsl => {}
+        ShellKind::Cmd => token = shell_with_shim(&mut cmd)?,
+        ShellKind::Wsl => {}
     }
     cmd.cwd(crate::dirs::start_dir(cwd.as_deref())?);
     cmd.env("TERM_PROGRAM", "keerow-terminal");
@@ -460,7 +551,21 @@ pub fn pty_kill(state: State<'_, Ptys>, id: u32) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::encode_command;
+    use super::{SHIM_BASH, SHIM_CMD, encode_command};
+
+    #[test]
+    fn shims_are_the_scripts_their_shells_expect() {
+        // cmd needs CRLF (shim_dir converts) and the bash script must never contain a CR.
+        assert!(!SHIM_BASH.contains('\r'));
+        assert!(SHIM_BASH.starts_with("#!/usr/bin/env bash\n"));
+        assert!(SHIM_CMD.starts_with("@echo off"));
+        // Both open Kiro only with the shell's token, with the plain-path action the pane understands.
+        for shim in [SHIM_CMD, SHIM_BASH] {
+            assert!(shim.contains("open-kiro-path;"));
+            assert!(shim.contains("KEEROW_TOKEN"));
+            assert!(shim.contains("--classic"));
+        }
+    }
 
     #[cfg(windows)]
     #[test]

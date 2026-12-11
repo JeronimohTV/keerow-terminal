@@ -12,15 +12,24 @@ import { el } from "../dom";
 
 export type InfoPosition = "left" | "right" | "hidden";
 
+/** The saved-sessions list is built but switched off until its design is settled. */
+export const SHOW_SESSION_LIST = false;
+
 export interface InfoPanelEvents {
   /** A subfolder (or "..") was clicked: show it. */
   onFolder: (path: string) => void;
   /** The browse button: pick a folder to show. */
   onBrowse: () => void;
+  /** A folder was Ctrl+clicked: open it in File Explorer. */
+  onOpenFolder: (path: string) => void;
   /** A file was clicked: open it in its default app. */
   onFile: (path: string) => void;
   /** A changed file was clicked: show the tool call that changed it. */
   onChangedFile: (toolCallId: string) => void;
+  /** A saved conversation was clicked: resume it. */
+  onSession: (sessionId: string) => void;
+  /** The delete button of a saved conversation was confirmed: delete it. */
+  onDeleteSession: (sessionId: string) => void;
 }
 
 // ── Weather ───────────────────────────
@@ -89,6 +98,15 @@ function describe(code: number, isDay: boolean): [string, string] {
 
 const deg = (n: number) => `${Math.round(n)}°`;
 
+/** When a session was last used: the time today, otherwise the date. */
+function sessionWhen(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const today = new Date();
+  if (d.toDateString() === today.toDateString()) return d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+  return d.toLocaleDateString(undefined, { day: "numeric", month: "short" });
+}
+
 // ── Panel ─────────────────────────────
 
 export class InfoPanel {
@@ -98,6 +116,10 @@ export class InfoPanel {
   private weather = el("div", "info-weather");
   private path = el("div", "info-path");
   private list = el("div", "info-dirs");
+  /** Saved conversations in the working folder. */
+  private sessionsHead = el("div", "info-label", "Sessions");
+  private sessionsList = el("div", "info-sessions-list");
+  private sessionsKey = "";
   /** Files Kiro changed this session. */
   private changedHead = el("div", "info-label", "Changed files");
   private changedList = el("div", "info-changed-list");
@@ -137,10 +159,14 @@ export class InfoPanel {
     head.append(el("span", "info-label", "Folder"), browse);
     folder.append(head, this.path, this.list);
 
+    const sessions = el("section", "info-sessions");
+    sessions.append(this.sessionsHead, this.sessionsList);
+
     const changed = el("section", "info-changed");
     changed.append(this.changedHead, this.changedList);
 
-    this.el.append(...sections, folder, changed, this.loaded);
+    if (SHOW_SESSION_LIST) this.el.append(...sections, folder, sessions, changed, this.loaded);
+    else this.el.append(...sections, folder, changed, this.loaded);
 
     this.tick();
     if (showWeather) {
@@ -149,9 +175,50 @@ export class InfoPanel {
     }
     this.unsubscribe = state.subscribe(() => {
       if (state.panelFolder !== this.shownCwd) this.loadFolder(state.panelFolder);
+      this.renderSessions(state);
       this.renderChanged(state);
       this.renderLoaded(state);
     });
+  }
+
+  /** Saved conversations, newest first; the one this pane is in is marked. A click resumes another. */
+  private renderSessions(state: KiroState) {
+    const key = JSON.stringify([state.sessions, state.currentSessionId]);
+    if (key === this.sessionsKey) return;
+    this.sessionsKey = key;
+    this.sessionsHead.textContent = state.sessions.length ? `Sessions (${state.sessions.length})` : "Sessions";
+    if (!state.sessions.length) return this.sessionsList.replaceChildren(el("div", "info-muted", "No saved sessions here"));
+    this.sessionsList.replaceChildren(
+      ...state.sessions.map((s) => {
+        const current = s.id === state.currentSessionId;
+        const row = el("div", "info-session");
+        if (current) row.classList.add("current");
+        row.append(el("span", "info-session-name", s.title || "Untitled"), el("span", "info-session-when", sessionWhen(s.updatedAt)));
+        row.title = current ? `${s.title || "Untitled"}\nThis conversation` : `${s.title || "Untitled"}\nClick to resume it.`;
+        row.addEventListener("click", () => !current && this.events.onSession(s.id));
+        if (!current) {
+          // Two clicks: the first asks, the second deletes. It goes back to a cross after a few seconds.
+          const del = el("button", "info-session-del", "✕");
+          del.title = "Delete this session";
+          let timer: number | undefined;
+          del.addEventListener("click", (e) => {
+            e.stopPropagation();
+            if (del.classList.contains("confirm")) {
+              window.clearTimeout(timer);
+              return this.events.onDeleteSession(s.id);
+            }
+            del.classList.add("confirm");
+            del.textContent = "Delete";
+            timer = window.setTimeout(() => {
+              del.classList.remove("confirm");
+              del.textContent = "✕";
+            }, 3000);
+          });
+          row.append(del);
+        }
+        return row;
+      }),
+    );
   }
 
   /** Newest first. Paths inside the working folder are shown relative to it. */
@@ -272,8 +339,8 @@ export class InfoPanel {
 
   private dirRow(label: string, path: string, title: string) {
     const b = el("button", "info-dir", label);
-    b.title = `${title}. Click to show it.`;
-    b.addEventListener("click", () => this.events.onFolder(path));
+    b.title = `${title}. Click to show it, Ctrl+click to open it in File Explorer.`;
+    b.addEventListener("click", (e) => (e.ctrlKey ? this.events.onOpenFolder(path) : this.events.onFolder(path)));
     return b;
   }
 

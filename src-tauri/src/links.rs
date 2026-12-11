@@ -73,6 +73,26 @@ pub fn open_file(path: String) -> Result<Opened, String> {
     }
 }
 
+/// Open a folder from the folder panel in a File Explorer window. Only an existing local folder is
+/// accepted (the same check as the panel itself), and Explorer is given it as a plain argument.
+#[tauri::command(async)]
+pub fn open_folder(path: String) -> Result<(), String> {
+    let dir = crate::dirs::checked_dir(None, &path)?;
+    #[cfg(windows)]
+    {
+        std::process::Command::new("explorer.exe")
+            .arg(&dir)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("Couldn't open {}: {e}", dir.display()))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = dir;
+        Err("Opening folders is only supported on Windows for now".into())
+    }
+}
+
 fn checked_url(url: &str) -> Result<&str, String> {
     let url = url.trim();
     let lower = url.to_ascii_lowercase();

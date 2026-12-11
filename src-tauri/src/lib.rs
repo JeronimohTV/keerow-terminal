@@ -30,6 +30,7 @@ pub fn run() {
             dirs::find_project_root,
             links::open_url,
             links::open_file,
+            links::open_folder,
             clipboard::clipboard_read,
             clipboard::clipboard_write,
         ])

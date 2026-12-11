@@ -36,6 +36,8 @@ export interface CommandContext {
   /** Start a new conversation in another folder. No path opens a folder picker. */
   changeFolder(path: string | null): Promise<void>;
   lastResponses(count: number): string[];
+  /** Forget every saved prompt (the up-arrow history). */
+  clearHistory(): void;
   copy(text: string): Promise<void>;
   quit(): void;
   /** All commands, for /help. */
@@ -242,6 +244,16 @@ export const BUILTIN_COMMANDS: SlashCommand[] = [
       }
       await ctx.copy(text);
       ctx.info(n === 1 ? "Copied the latest response." : `Copied response #${n}.`);
+    },
+  },
+  {
+    name: "history",
+    args: "clear",
+    description: "Clear the saved prompt history (the up-arrow recall)",
+    run: (ctx, a) => {
+      if (a.trim() !== "clear") return ctx.error("Use /history clear.");
+      ctx.clearHistory();
+      ctx.info("Prompt history cleared.");
     },
   },
   {

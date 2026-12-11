@@ -28,8 +28,12 @@ function loadHistory(): string[] {
   }
 }
 
+/** Bumped when the history is cleared, so every pane's editor drops its copy, not just the one that cleared it. */
+let historyEpoch = 0;
+
 export class PromptEditor {
   private history = loadHistory();
+  private epoch = historyEpoch;
   /** -1 while editing the draft; otherwise how many steps back into the history (0 = newest). */
   private index = -1;
   /** What was in the box before the first Up, restored by Down past the newest entry. */
@@ -43,6 +47,7 @@ export class PromptEditor {
 
   /** Store a sent prompt. Repeating the previous prompt doesn't add a second copy. */
   remember(text: string) {
+    this.syncCleared();
     const entry = text.trimEnd();
     this.index = -1;
     this.draft = "";
@@ -61,9 +66,17 @@ export class PromptEditor {
 
   /** Forget every stored prompt. */
   clearHistory() {
+    historyEpoch++;
+    this.syncCleared();
+    localStorage.removeItem(HISTORY_KEY);
+  }
+
+  private syncCleared() {
+    if (this.epoch === historyEpoch) return;
+    this.epoch = historyEpoch;
     this.history = [];
     this.index = -1;
-    localStorage.removeItem(HISTORY_KEY);
+    this.draft = "";
   }
 
   /** Handle a keydown on the input. True when it acted, so the caller prevents the default. */
@@ -115,6 +128,7 @@ export class PromptEditor {
 
   /** One step back (1) or forward (-1). Going past the oldest entry stays put. */
   private step(dir: 1 | -1): boolean {
+    this.syncCleared();
     if (!this.history.length) return false;
     const next = this.index + dir;
     if (next >= this.history.length) return true;

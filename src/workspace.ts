@@ -1,7 +1,7 @@
-import { getCurrentWindow } from "@tauri-apps/api/window";
+import { getCurrentWindow, ProgressBarStatus } from "@tauri-apps/api/window";
 import { invoke } from "@tauri-apps/api/core";
 import { ShellPane, setWindowsBuild, type Pane } from "./shell-pane";
-import { KiroPane } from "./kiro-pane";
+import { KiroPane, type KiroActivity } from "./kiro-pane";
 import { DEFAULT_BINDINGS, chord, isAltGrText, label, type Action } from "./keybindings";
 import type { Theme } from "./theme";
 
@@ -53,6 +53,8 @@ interface Leaf {
   title: string | null;
   running: boolean;
   closed: boolean;
+  /** What a Kiro pane is doing, for the taskbar. Always "idle" for a shell. */
+  activity: KiroActivity;
 }
 
 interface Split {
@@ -132,7 +134,7 @@ export class Workspace {
   private makeLeaf(tab: Tab | null, profile: string): Leaf {
     const el = h("div", "leaf");
     const leaf: Leaf = {
-      kind: "leaf", el, tab: tab!, parent: null, profile, shell: "", title: null, running: false, closed: false,
+      kind: "leaf", el, tab: tab!, parent: null, profile, shell: "", title: null, running: false, closed: false, activity: "idle",
       pane: null as unknown as Pane, // set just below; the pane's callbacks need the leaf to exist
     };
     leaf.pane = profile === KIRO_PROFILE.id ? this.kiroPane(leaf) : this.shellPane(leaf, profile);
@@ -161,6 +163,10 @@ export class Workspace {
           this.refresh(leaf);
         },
         onFocus: () => this.setActive(leaf),
+        onActivity: (state) => {
+          leaf.activity = state;
+          this.updateTaskbar();
+        },
         onQuit: (reason) => this.kiroToShell(leaf, reason),
       },
       cwd,
@@ -172,6 +178,8 @@ export class Workspace {
     if (leaf.closed) return;
     const cwd = (leaf.pane as KiroPane).workingDir || undefined;
     leaf.pane.dispose();
+    leaf.activity = "idle";
+    this.updateTaskbar();
     leaf.profile = this.defaultShell;
     leaf.title = null;
     leaf.running = false;
@@ -183,6 +191,7 @@ export class Workspace {
   private shellToKiro(leaf: Leaf, cwd: string) {
     if (leaf.closed) return;
     leaf.pane.dispose();
+    leaf.activity = "idle";
     leaf.profile = KIRO_PROFILE.id;
     leaf.title = null;
     leaf.running = false;
@@ -258,6 +267,27 @@ export class Workspace {
     tab.label.textContent = name;
     tab.button.title = name;
     if (tab === this.current) this.events.onStatus?.(leaf.shell || "Starting", leaf.running);
+  }
+
+  private taskbar: KiroActivity = "idle";
+
+  /**
+   * The taskbar button shows Kiro's state across the whole window: a moving bar while any pane works,
+   * yellow and stopped while any pane waits for an approval (that needs you, so it wins), nothing when all are idle.
+   */
+  private updateTaskbar() {
+    let state: KiroActivity = "idle";
+    for (const tab of this.tabs) {
+      for (const leaf of this.leaves(tab.root)) {
+        if (leaf.closed) continue;
+        if (leaf.activity === "waiting") state = "waiting";
+        else if (leaf.activity === "busy" && state === "idle") state = "busy";
+      }
+    }
+    if (state === this.taskbar) return;
+    this.taskbar = state;
+    const bar = state === "waiting" ? { status: ProgressBarStatus.Paused, progress: 100 } : state === "busy" ? { status: ProgressBarStatus.Indeterminate } : { status: ProgressBarStatus.None };
+    getCurrentWindow().setProgressBar(bar).catch(() => {}); // only decoration: never worth an error
   }
 
   private leaves(node: Node): Leaf[] {
@@ -340,6 +370,7 @@ export class Workspace {
   closeLeaf(leaf: Leaf) {
     if (leaf.closed) return;
     leaf.closed = true;
+    this.updateTaskbar();
     const tab = leaf.tab;
     leaf.pane.dispose();
     const parent = leaf.parent;

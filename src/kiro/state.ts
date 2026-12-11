@@ -74,6 +74,9 @@ export class KiroState {
   skills: { name: string; description: string; scope: string }[] = [];
   /** Files Kiro changed this session, newest last. Counts add up across edits to the same file. */
   changedFiles = new Map<string, { path: string; change: string; added: number; removed: number; toolCallId: string }>();
+  /** Saved conversations in the working folder, newest first, and which one this pane is in. */
+  sessions: { id: string; title: string; updatedAt: string }[] = [];
+  currentSessionId = "";
   private listeners = new Set<() => void>();
 
   subscribe(fn: () => void) {
