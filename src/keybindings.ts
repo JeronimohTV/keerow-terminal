@@ -31,7 +31,15 @@ export const DEFAULT_BINDINGS: Record<string, Action> = {
   "alt+ArrowUp": "focusUp",
   "alt+ArrowDown": "focusDown",
 };
+/**
+ * Linux desktops often keep Ctrl+Alt+digit for themselves (it never reaches the app), so there
+ * "go to tab n" is also on Alt+n, as in GNOME Terminal, Konsole and Tilix. It comes first, so the
+ * welcome hints show it. Ctrl+Alt+n stays, for desktops that don't take it.
+ */
+const ON_LINUX = /linux/i.test(navigator.userAgent) && !/android/i.test(navigator.userAgent);
+
 for (let n = 1; n <= 9; n++) {
+  if (ON_LINUX) DEFAULT_BINDINGS[`alt+Digit${n}`] = `tab${n}`;
   DEFAULT_BINDINGS[`ctrl+alt+Digit${n}`] = `tab${n}`; // switch to tab n
   DEFAULT_BINDINGS[`ctrl+shift+Digit${n}`] = `profile${n}`; // new tab with profile n
 }
