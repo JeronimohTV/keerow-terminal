@@ -5,9 +5,7 @@
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
-#[cfg(windows)]
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -449,23 +447,77 @@ kiro-cli() {
 }
 "#;
 
-/// Writes `BASH_RC` into the app's data folder (`$XDG_DATA_HOME` or `~/.local/share`) once per run.
-/// None if it can't be written: bash then starts normally, just without the `kiro-cli` hook.
+/// Startup file for zsh on Linux. zsh is started with `ZDOTDIR` pointing at the folder holding this
+/// `.zshenv`, so it is the first file zsh reads. It does the same as the bash file, in this order:
+/// takes the token out of the environment, puts the user's own `ZDOTDIR` back (zsh then reads the
+/// user's `.zshrc` and the rest from there, as if we weren't involved), loads the user's `.zshenv`,
+/// and defines `kiro-cli`.
 #[cfg(not(windows))]
-fn bash_rcfile() -> Option<PathBuf> {
-    static FILE: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
-    FILE.get_or_init(|| {
+const ZSH_ENV: &str = r#"__keerow_token="$KEEROW_TOKEN"
+unset KEEROW_TOKEN
+if [[ -n ${KEEROW_USER_ZDOTDIR-} ]]; then ZDOTDIR="$KEEROW_USER_ZDOTDIR"; else unset ZDOTDIR; fi
+unset KEEROW_USER_ZDOTDIR
+[[ -f ${ZDOTDIR:-$HOME}/.zshenv ]] && source "${ZDOTDIR:-$HOME}/.zshenv"
+kiro-cli() {
+  if (( $# == 0 )) || { (( $# == 1 )) && [[ $1 == chat ]]; }; then
+    printf '\033]7777;keerow;open-kiro;%s;%s\007' "$__keerow_token" "$(printf %s "$PWD" | base64 -w0)"
+    return 0
+  fi
+  local a
+  local -a args
+  for a in "$@"; do [[ $a == --classic ]] || args+=("$a"); done
+  (( ${#args} )) || args=(chat)
+  command kiro-cli "${args[@]}"
+}
+"#;
+
+/// Startup file for fish on Linux, run with `--init-command`, which fish runs after the user's own
+/// `config.fish`. The token leaves the environment here, so programs started in the shell never see
+/// it; the user's `config.fish` has already run by then. Defines `kiro-cli` like the other shells.
+#[cfg(not(windows))]
+const FISH_INIT: &str = r#"set -g __keerow_token $KEEROW_TOKEN
+set -e KEEROW_TOKEN
+function kiro-cli
+    if test (count $argv) -eq 0; or begin; test (count $argv) -eq 1; and test "$argv[1]" = chat; end
+        printf '\033]7777;keerow;open-kiro;%s;%s\007' $__keerow_token (printf %s $PWD | base64 -w0)
+        return 0
+    end
+    set -l args
+    for a in $argv
+        test "$a" = --classic; or set -a args $a
+    end
+    test (count $args) -eq 0; and set args chat
+    command kiro-cli $args
+end
+"#;
+
+/// Writes the startup files into the app's data folder (`$XDG_DATA_HOME` or `~/.local/share`) once per
+/// run: `bashrc`, `zsh/.zshenv` and `fish/init.fish`. None if they can't be written: the shells then
+/// start normally, just without the `kiro-cli` hook.
+#[cfg(not(windows))]
+fn startup_dir() -> Option<PathBuf> {
+    static DIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
         let data = std::env::var_os("XDG_DATA_HOME")
             .map(PathBuf::from)
             .filter(|p| p.is_absolute())
             .or_else(|| crate::dirs::home().ok().map(|h| h.join(".local/share")))?;
         let dir = data.join("dev.jeronimohtv.keerow-terminal");
-        std::fs::create_dir_all(&dir).ok()?;
-        let file = dir.join("bashrc");
-        std::fs::write(&file, BASH_RC).ok()?;
-        Some(file)
+        for sub in ["zsh", "fish"] {
+            std::fs::create_dir_all(dir.join(sub)).ok()?;
+        }
+        std::fs::write(dir.join("bashrc"), BASH_RC).ok()?;
+        std::fs::write(dir.join("zsh/.zshenv"), ZSH_ENV).ok()?;
+        std::fs::write(dir.join("fish/init.fish"), FISH_INIT).ok()?;
+        Some(dir)
     })
     .clone()
+}
+
+/// A path as one fish word: in single quotes, with `\` and `'` escaped.
+#[cfg(not(windows))]
+fn fish_quote(path: &Path) -> String {
+    format!("'{}'", path.to_string_lossy().replace('\\', "\\\\").replace('\'', "\\'"))
 }
 
 /// PowerShell's -EncodedCommand takes base64 of UTF-16LE text, which avoids
@@ -545,12 +597,29 @@ pub fn pty_spawn(
         #[cfg(not(windows))]
         ShellKind::Unix => {
             cmd.env("TERM", "xterm-256color");
-            if profile.id == "bash"
-                && let Some(rc) = bash_rcfile()
-            {
-                token = new_token()?;
-                cmd.args([std::ffi::OsStr::new("--rcfile"), rc.as_os_str(), std::ffi::OsStr::new("-i")]);
-                cmd.env("KEEROW_TOKEN", &token);
+            // The `kiro-cli` hook: each shell loads a small startup file that takes the token out of the
+            // environment and defines the function (see BASH_RC, ZSH_ENV and FISH_INIT).
+            if let Some(dir) = startup_dir() {
+                match profile.id {
+                    "bash" => {
+                        token = new_token()?;
+                        cmd.args([std::ffi::OsStr::new("--rcfile"), dir.join("bashrc").as_os_str(), std::ffi::OsStr::new("-i")]);
+                    }
+                    "zsh" => {
+                        token = new_token()?;
+                        // The user's own ZDOTDIR (often unset) is handed on, and put back by the startup file.
+                        cmd.env("KEEROW_USER_ZDOTDIR", std::env::var_os("ZDOTDIR").unwrap_or_default());
+                        cmd.env("ZDOTDIR", dir.join("zsh"));
+                    }
+                    "fish" => {
+                        token = new_token()?;
+                        cmd.args(["--init-command".to_string(), format!("source {}", fish_quote(&dir.join("fish/init.fish")))]);
+                    }
+                    _ => {}
+                }
+                if !token.is_empty() {
+                    cmd.env("KEEROW_TOKEN", &token);
+                }
             }
         }
     }
@@ -710,6 +779,92 @@ mod tests {
         assert!(run(&format!("{source}; kiro-cli chat")).contains("open-kiro;secret123;"));
         assert_eq!(run(&format!("{source}; env | grep -c KEEROW_TOKEN || true")).trim(), "0");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Runs `program args...` with the environment `env` set, and returns what it printed. None if the
+    /// shell isn't installed, so a machine without zsh or fish skips that test instead of failing it.
+    #[cfg(not(windows))]
+    fn run_shell(program: &str, args: &[&str], env: &[(&str, &str)]) -> Option<String> {
+        let out = match std::process::Command::new(program).args(args).envs(env.iter().copied()).output() {
+            Ok(o) => o,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                eprintln!("{program} isn't installed: skipping");
+                return None;
+            }
+            Err(e) => panic!("{program}: {e}"),
+        };
+        Some(String::from_utf8(out.stdout).unwrap())
+    }
+
+    /// The folder inside a `kiro-cli` OSC with this token, or None if `out` isn't exactly that sequence.
+    #[cfg(not(windows))]
+    fn osc_folder(out: &str, token: &str) -> Option<String> {
+        let b64 = out.strip_prefix(&format!("\x1b]7777;keerow;open-kiro;{token};"))?.strip_suffix('\x07')?;
+        let decoded = std::process::Command::new("sh").args(["-c", &format!("printf %s '{b64}' | base64 -d")]).output().ok()?;
+        String::from_utf8(decoded.stdout).ok()
+    }
+
+    #[cfg(not(windows))]
+    fn scratch_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("keerow-{name}-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("home")).unwrap();
+        std::fs::create_dir_all(dir.join("work")).unwrap();
+        dir
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn zsh_hook_prints_the_osc_hides_the_token_and_keeps_the_users_setup() {
+        let dir = scratch_dir("zsh");
+        std::fs::create_dir_all(dir.join("zsh")).unwrap();
+        std::fs::write(dir.join("zsh/.zshenv"), super::ZSH_ENV).unwrap();
+        std::fs::write(dir.join("home/.zshrc"), "export KEEROW_TEST_ZSHRC=loaded\n").unwrap();
+        let home = dir.join("home").display().to_string();
+        let zdotdir = dir.join("zsh").display().to_string();
+        let work = dir.join("work").display().to_string();
+        let env = [("HOME", home.as_str()), ("ZDOTDIR", zdotdir.as_str()), ("KEEROW_USER_ZDOTDIR", ""), ("KEEROW_TOKEN", "secret123")];
+        let Some(osc) = run_shell("zsh", &["-i", "-c", &format!("cd '{work}'; kiro-cli")], &env) else { return };
+        assert_eq!(osc_folder(&osc, "secret123").as_deref(), Some(work.as_str()), "got {osc:?}");
+        let chat = run_shell("zsh", &["-i", "-c", "kiro-cli chat"], &env).unwrap();
+        assert!(chat.contains("open-kiro;secret123;"), "got {chat:?}");
+        // No token in the environment, the user's ZDOTDIR (unset) is back, and their .zshrc ran.
+        let state = run_shell("zsh", &["-i", "-c", "print -r -- \"${ZDOTDIR-unset}|$KEEROW_TEST_ZSHRC|$(env | grep -c KEEROW_TOKEN)\""], &env).unwrap();
+        assert_eq!(state.trim(), "unset|loaded|0", "got {state:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn fish_hook_prints_the_osc_and_hides_the_token() {
+        let dir = scratch_dir("fish");
+        std::fs::create_dir_all(dir.join("fish")).unwrap();
+        std::fs::create_dir_all(dir.join("cfg/fish")).unwrap();
+        std::fs::write(dir.join("fish/init.fish"), super::FISH_INIT).unwrap();
+        std::fs::write(dir.join("cfg/fish/config.fish"), "set -gx KEEROW_TEST_CONFIG loaded\n").unwrap();
+        let home = dir.join("home").display().to_string();
+        let cfg = dir.join("cfg").display().to_string();
+        let work = dir.join("work").display().to_string();
+        let init = format!("source {}", super::fish_quote(&dir.join("fish/init.fish")));
+        let env = [("HOME", home.as_str()), ("XDG_CONFIG_HOME", cfg.as_str()), ("KEEROW_TOKEN", "secret123")];
+        let run = |script: &str| run_shell("fish", &["--init-command", &init, "-c", script], &env);
+        let Some(osc) = run(&format!("cd '{work}'; kiro-cli")) else { return };
+        assert_eq!(osc_folder(&osc, "secret123").as_deref(), Some(work.as_str()), "got {osc:?}");
+        assert!(run("kiro-cli chat").unwrap().contains("open-kiro;secret123;"));
+        // No token in the environment, and the user's config.fish ran.
+        let state = run("echo $KEEROW_TEST_CONFIG; env | grep -c KEEROW_TOKEN; true").unwrap();
+        assert_eq!(state.split_whitespace().collect::<Vec<_>>(), ["loaded", "0"], "got {state:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn fish_quote_survives_awkward_paths() {
+        let quoted = super::fish_quote(std::path::Path::new("/a b/it's\\x"));
+        assert_eq!(quoted, "'/a b/it\\'s\\\\x'");
+        // fish reads it back as the original path.
+        let Some(out) = run_shell("fish", &["-c", &format!("printf %s {quoted}")], &[]) else { return };
+        assert_eq!(out, "/a b/it's\\x");
     }
 
     #[cfg(windows)]
