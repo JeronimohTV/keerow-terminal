@@ -112,7 +112,9 @@ mod imp {
 
 #[cfg(not(windows))]
 mod imp {
-    /// No job objects here; the agent is killed on its own (see `Agent::kill`).
+    /// No job objects here; the agent is killed on its own (see `Agent::kill`). That's enough on Linux:
+    /// kiro-cli's engine ends with it (it also ends when the app dies, as the pipe to it closes), and
+    /// the agent is reaped by `acp::stop_and_reap`.
     pub struct Job;
 
     impl Job {

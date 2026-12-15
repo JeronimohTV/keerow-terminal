@@ -118,10 +118,20 @@ pub(crate) fn find_on_path(exe: &str) -> Option<PathBuf> {
 
 /// A program on PATH by its bare name, as a `.exe` or a `.cmd`/`.bat` shim (npm and scoop
 /// install shims). Within each PATH folder the .exe wins, and earlier folders win, like cmd.
+#[cfg(windows)]
 pub(crate) fn find_program(name: &str) -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?)
         .flat_map(|dir| ["exe", "cmd", "bat"].map(|ext| dir.join(format!("{name}.{ext}"))))
         .find(|p| p.is_file())
+}
+
+/// On Unix: the bare name, as a regular file with an execute bit. Earlier PATH folders win.
+#[cfg(not(windows))]
+pub(crate) fn find_program(name: &str) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .map(|dir| dir.join(name))
+        .find(|p| p.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
 }
 
 /// Git Bash: the machine-wide install (64- or 32-bit), a per-user install, or wherever the
@@ -159,9 +169,13 @@ enum ShellKind {
     Cmd,
     Bash,
     Wsl,
+    /// bash, zsh or fish on Linux: started as a plain interactive shell.
+    #[cfg_attr(windows, allow(dead_code))]
+    Unix,
 }
 
 /// Shells found on this machine, default first: PowerShell 7 if installed, otherwise Windows PowerShell.
+#[cfg(windows)]
 fn detect_profiles() -> Vec<Profile> {
     let mut list = Vec::new();
     let mut add = |id, name, program: PathBuf, kind| list.push(Profile { id, name, program, kind });
@@ -177,6 +191,32 @@ fn detect_profiles() -> Vec<Profile> {
         && wsl_has_a_distro(&wsl)
     {
         add("wsl", "WSL", wsl, ShellKind::Wsl);
+    }
+    list
+}
+
+/// Shells found on this machine: the user's `$SHELL` first, then the other common ones that are installed.
+#[cfg(not(windows))]
+fn detect_profiles() -> Vec<Profile> {
+    const KNOWN: [(&str, &str, ShellKind); 4] = [
+        ("bash", "Bash", ShellKind::Unix),
+        ("zsh", "Zsh", ShellKind::Unix),
+        ("fish", "Fish", ShellKind::Unix),
+        ("pwsh", "PowerShell", ShellKind::PowerShell),
+    ];
+    let login = std::env::var_os("SHELL").map(PathBuf::from);
+    let login_name = login.as_ref().and_then(|p| p.file_name()).and_then(|n| n.to_str()).map(str::to_owned);
+    let mut list: Vec<Profile> = Vec::new();
+    for (id, name, kind) in KNOWN {
+        // The user's own shell uses the path from $SHELL; the others are looked up on PATH.
+        let program = match (&login, login_name.as_deref()) {
+            (Some(path), Some(n)) if n == id && path.is_file() => Some(path.clone()),
+            _ => find_program(id),
+        };
+        if let Some(program) = program {
+            let profile = Profile { id, name, program, kind };
+            if login_name.as_deref() == Some(id) { list.insert(0, profile) } else { list.push(profile) }
+        }
     }
     list
 }
@@ -373,6 +413,48 @@ fn shim_dir() -> Option<PathBuf> {
     .clone()
 }
 
+/// Startup file for bash on Linux, passed with `--rcfile` (interactive non-login bash, as terminals start it).
+/// - Takes the shell's secret token out of the environment first, into an unexported variable, so
+///   neither ~/.bashrc nor any program started in the shell can read it.
+/// - Then loads the user's own ~/.bashrc.
+/// - Defines `kiro-cli` so that `kiro-cli` or `kiro-cli chat` on its own opens a keerow Kiro pane in the
+///   current folder (private OSC 7777, folder base64-encoded). Other arguments run the real CLI, and
+///   `--classic` runs Kiro's own interface (`chat`), as in PowerShell.
+#[cfg(not(windows))]
+const BASH_RC: &str = r#"__keerow_token="$KEEROW_TOKEN"
+unset KEEROW_TOKEN
+[ -f ~/.bashrc ] && . ~/.bashrc
+kiro-cli() {
+  if [ $# -eq 0 ] || { [ $# -eq 1 ] && [ "$1" = chat ]; }; then
+    printf '\033]7777;keerow;open-kiro;%s;%s\007' "$__keerow_token" "$(printf %s "$PWD" | base64 -w0)"
+    return 0
+  fi
+  local a args=()
+  for a in "$@"; do [ "$a" = --classic ] || args+=("$a"); done
+  [ ${#args[@]} -eq 0 ] && args=(chat)
+  command kiro-cli "${args[@]}"
+}
+"#;
+
+/// Writes `BASH_RC` into the app's data folder (`$XDG_DATA_HOME` or `~/.local/share`) once per run.
+/// None if it can't be written: bash then starts normally, just without the `kiro-cli` hook.
+#[cfg(not(windows))]
+fn bash_rcfile() -> Option<PathBuf> {
+    static FILE: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    FILE.get_or_init(|| {
+        let data = std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(|| crate::dirs::home().ok().map(|h| h.join(".local/share")))?;
+        let dir = data.join("dev.jeronimohtv.keerow-terminal");
+        std::fs::create_dir_all(&dir).ok()?;
+        let file = dir.join("bashrc");
+        std::fs::write(&file, BASH_RC).ok()?;
+        Some(file)
+    })
+    .clone()
+}
+
 /// PowerShell's -EncodedCommand takes base64 of UTF-16LE text, which avoids
 /// any quoting problems on the command line.
 fn encode_command(script: &str) -> String {
@@ -443,6 +525,17 @@ pub fn pty_spawn(
         }
         ShellKind::Cmd => token = shell_with_shim(&mut cmd)?,
         ShellKind::Wsl => {}
+        ShellKind::Unix => {
+            cmd.env("TERM", "xterm-256color");
+            #[cfg(not(windows))]
+            if profile.id == "bash"
+                && let Some(rc) = bash_rcfile()
+            {
+                token = new_token()?;
+                cmd.args([std::ffi::OsStr::new("--rcfile"), rc.as_os_str(), std::ffi::OsStr::new("-i")]);
+                cmd.env("KEEROW_TOKEN", &token);
+            }
+        }
     }
     cmd.cwd(crate::dirs::start_dir(cwd.as_deref())?);
     cmd.env("TERM_PROGRAM", "keerow-terminal");
@@ -565,6 +658,35 @@ mod tests {
             assert!(shim.contains("KEEROW_TOKEN"));
             assert!(shim.contains("--classic"));
         }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn bash_hook_prints_the_osc_and_hides_the_token() {
+        use std::process::Command;
+        let dir = std::env::temp_dir().join(format!("keerow-bash-test-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("work")).unwrap();
+        let rc = dir.join("rc");
+        std::fs::write(&rc, super::BASH_RC).unwrap();
+        let run = |script: &str| {
+            let out = Command::new("bash")
+                .args(["--norc", "-c", script])
+                .env("HOME", &dir) // no ~/.bashrc to interfere
+                .env("KEEROW_TOKEN", "secret123")
+                .output()
+                .unwrap();
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let source = format!(". '{}'", rc.display());
+        // The OSC carries the token and the folder, base64-encoded ("/work" part is checked below).
+        let osc = run(&format!("{source}; cd '{}/work'; kiro-cli", dir.display()));
+        let b64 = osc.strip_prefix("\x1b]7777;keerow;open-kiro;secret123;").and_then(|r| r.strip_suffix('\x07'));
+        let folder = b64.map(|b| run(&format!("printf %s '{b}' | base64 -d")));
+        assert_eq!(folder.as_deref(), Some(format!("{}/work", dir.display()).as_str()), "got {osc:?}");
+        // `chat` alone does the same; the token never reaches a child process.
+        assert!(run(&format!("{source}; kiro-cli chat")).contains("open-kiro;secret123;"));
+        assert_eq!(run(&format!("{source}; env | grep -c KEEROW_TOKEN || true")).trim(), "0");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(windows)]

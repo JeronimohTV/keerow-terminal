@@ -91,6 +91,8 @@ const h = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string) => {
 const usefulTitle = (t: string) => (t && !/\.exe$/i.test(t.trim()) ? t : null);
 
 /** Tabs, each holding a tree of split panes. */
+const CLOSE_ICON = `<svg width="8" height="8" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1" aria-hidden="true"><path d="M0.5 0.5l9 9M9.5 0.5l-9 9"/></svg>`;
+
 export class Workspace {
   private tabs: Tab[] = [];
   private current: Tab | null = null;
@@ -425,7 +427,7 @@ export class Workspace {
     const button = h("div", "tab");
     const labelEl = h("span", "tab-label");
     const close = h("button", "tab-close");
-    close.textContent = "\uE8BB";
+    close.innerHTML = CLOSE_ICON; // a fixed SVG, no user text
     close.setAttribute("aria-label", "Close tab");
     button.append(labelEl, close);
     // root and active are set once the first leaf exists; the leaf needs `tab` first.

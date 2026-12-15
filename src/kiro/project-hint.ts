@@ -11,18 +11,25 @@ const WRITE_KINDS = new Set(["edit", "delete", "move"]);
 /** Reads needed in one project before it's offered. A single write is enough on its own. */
 export const READS_NEEDED = 2;
 
-const ABSOLUTE = /^(?:[a-z]:[\\/]|[\\/][\\/])/i;
+/** A Windows path: a drive letter or a `\\server` share. Those compare without regard to case. */
+const WINDOWS_PATH = /^(?:[a-z]:[\\/]|[\\/][\\/])/i;
+/** A Linux or macOS path: one leading slash (two would be a network share). */
+const POSIX_PATH = /^\/(?!\/)/;
+const ABSOLUTE = (p: string) => WINDOWS_PATH.test(p) || POSIX_PATH.test(p);
 
 /** Kiro's own config and scratch space: it reads these all the time, and they aren't places to work. */
-const IGNORED_SEGMENTS = ["appdata", "node_modules", ".git"];
+const IGNORED_SEGMENTS = ["appdata", "node_modules", ".git", ".cache", ".config", ".local"];
+/** System folders on Linux: tools read these all the time, and none is a project. */
+const SYSTEM_FOLDER = /^\/(?:usr|bin|sbin|lib|lib32|lib64|etc|proc|sys|dev|run|boot|snap)(\/|$)/;
 /** The user-level `.kiro` folder (steering, settings). A project's own `.kiro` folder is fine: it marks the project. */
-const USER_KIRO = /^[a-z]:\/users\/[^/]+\/\.kiro(\/|$)/;
+const USER_KIRO = /^(?:[a-z]:\/users\/[^/]+|\/home\/[^/]+|\/users\/[^/]+|\/root)\/\.kiro(\/|$)/i;
 
 export function isWrite(info: ToolInfo): boolean {
   return WRITE_KINDS.has(info.kind ?? "");
 }
 
-const slashed = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+/** Forward slashes, no trailing slash. Lower-cased only for Windows paths: Linux file names are case-sensitive. */
+const slashed = (p: string) => (WINDOWS_PATH.test(p) ? p.replace(/\\/g, "/").toLowerCase() : p).replace(/\/+$/, "");
 
 export function isInside(path: string, folder: string): boolean {
   const p = slashed(path);
@@ -31,7 +38,8 @@ export function isInside(path: string, folder: string): boolean {
 }
 
 /**
- * Absolute paths written inside a shell command, quoted or not (`Get-ChildItem "D:\My Dir"`, `cat D:/x/a.md`).
+ * Absolute paths written inside a shell command, quoted or not (`Get-ChildItem "D:\My Dir"`, `cat D:/x/a.md`,
+ * `cat /home/me/a.md`).
  * A path with a wildcard stops at the folder before it. Unquoted paths end at the first space.
  */
 export function commandPaths(command: string): string[] {
@@ -40,10 +48,13 @@ export function commandPaths(command: string): string[] {
     let p = raw.replace(/[),;.]+$/, "");
     const wild = p.search(/[*?]/);
     if (wild !== -1) p = p.slice(0, Math.max(p.lastIndexOf("\\", wild), p.lastIndexOf("/", wild)));
-    if (/^[a-z]:[\\/]./i.test(p)) out.add(p);
+    if (/^[a-z]:[\\/]./i.test(p) || /^\/[^/]/.test(p)) out.add(p);
   };
   for (const m of command.matchAll(/(["'])([a-z]:[\\/][^"'\r\n]*?)\1/gi)) add(m[2]!);
   for (const m of command.matchAll(/(?<![\w"'])[a-z]:[\\/][^\s"'|;&<>]*/gi)) add(m[0]);
+  // Linux paths: not the second slash of a URL (`http://x`), not part of a longer word or a relative path.
+  for (const m of command.matchAll(/(["'])(\/[^"'\r\n]*?)\1/g)) add(m[2]!);
+  for (const m of command.matchAll(/(?<![\w"'.:~$\/\\-])\/[^\s"'|;&<>]*/g)) add(m[0]);
   return [...out];
 }
 
@@ -68,9 +79,9 @@ export function toolPaths(info: ToolInfo): string[] {
  */
 export function outsidePaths(info: ToolInfo, cwd: string): string[] {
   return toolPaths(info).filter((p) => {
-    if (!ABSOLUTE.test(p) || p.startsWith("\\\\") || p.startsWith("//")) return false; // network shares aren't followed
+    if (!ABSOLUTE(p) || p.startsWith("\\\\") || p.startsWith("//")) return false; // network shares aren't followed
     if (cwd && isInside(p, cwd)) return false;
     const s = slashed(p);
-    return !USER_KIRO.test(s) && !s.split("/").some((seg) => IGNORED_SEGMENTS.includes(seg));
+    return !USER_KIRO.test(s) && !SYSTEM_FOLDER.test(s) && !s.split("/").some((seg) => IGNORED_SEGMENTS.includes(seg.toLowerCase()));
   });
 }

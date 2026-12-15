@@ -160,6 +160,9 @@ pub fn acp_start(
     };
     let id = state.next_id.fetch_add(1, Ordering::Relaxed);
     let agent = Arc::new(Agent { stdin: Mutex::new(stdin), child: Mutex::new(child), job });
+    // The reader thread keeps its own handle: `acp_stop` takes the agent out of the map, and the thread
+    // must still be able to wait on the process, or on Unix it stays behind as a zombie.
+    let reader_agent = agent.clone();
     match state.procs.lock() {
         Ok(mut procs) => {
             procs.insert(id, agent);
@@ -181,14 +184,10 @@ pub fn acp_start(
         read_lines(BufReader::new(stdout), MAX_LINE, |line| on_message.send(AgentEvent::Line(line)).is_ok());
         // Stdout closed or reading failed. Kill before waiting: if the agent is still running (after
         // a read error), waiting alone would hang and nothing could stop it any more.
-        let agent = app.state::<Agents>().procs.lock().ok().and_then(|mut p| p.remove(&id));
-        let code = agent
-            .and_then(|a| {
-                let _ = a.kill(); // the whole tree, so nothing it started keeps the pipes open
-                a.child.lock().ok()?.wait().ok()
-            })
-            .and_then(|s| s.code())
-            .unwrap_or(-1);
+        if let Ok(mut procs) = app.state::<Agents>().procs.lock() {
+            procs.remove(&id);
+        }
+        let code = stop_and_reap(&reader_agent).unwrap_or(-1);
         // The tree is gone, so the stderr pipe has closed and this returns promptly. The wait is capped
         // in case something outside the job (or a job that couldn't be made) still holds it open.
         let stderr = stderr_rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap_or_default();
@@ -196,6 +195,13 @@ pub fn acp_start(
     });
 
     Ok(Started { id, cwd })
+}
+
+/// Stop the agent (the whole tree where there's a job) and wait for it, so the process is reaped and
+/// doesn't linger as a zombie on Unix. Returns its exit code, if it had one.
+fn stop_and_reap(agent: &Agent) -> Option<i32> {
+    let _ = agent.kill(); // the whole tree, so nothing it started keeps the pipes open
+    agent.child.lock().ok()?.wait().ok()?.code()
 }
 
 /// The longest line accepted from kiro-cli. ACP messages can carry whole files, so this is
@@ -322,6 +328,19 @@ mod tests {
         assert_eq!(tail.lines().count(), STDERR_TAIL_LINES);
         assert!(tail.starts_with("line 13") && tail.ends_with("line 20"), "{tail}");
         assert_eq!(stderr_tail(&b""[..]), "");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stopped_agent_is_reaped_not_left_as_a_zombie() {
+        let mut child = Command::new("sleep").arg("30").stdin(Stdio::piped()).spawn().unwrap();
+        let pid = child.id();
+        let stdin = child.stdin.take().unwrap();
+        let agent = Agent { stdin: Mutex::new(stdin), child: Mutex::new(child), job: None };
+        assert!(std::path::Path::new(&format!("/proc/{pid}")).exists());
+        stop_and_reap(&agent);
+        // A reaped process has no /proc entry; an unreaped one would still show there as a zombie.
+        assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists(), "process {pid} was not reaped");
     }
 
     #[test]

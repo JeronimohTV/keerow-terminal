@@ -5,8 +5,10 @@
 //! `file://` paths or other protocol handlers.
 //!
 //! Files: a click opens the file the way a double-click in Explorer would, except programs and
-//! scripts (`.exe`, `.bat`, `.ps1`, shortcuts, …). Kiro can write files into these folders, so one
-//! click must never run one: those are shown selected in Explorer instead.
+//! scripts (`.exe`, `.bat`, `.ps1`, shortcuts, …; on Linux also anything with an execute bit or a `#!`
+//! line, and `.sh`, `.py`, `.desktop` and the like). Kiro can write files into these folders, so one
+//! click must never run one: those are shown in the file manager instead (selected in Explorer on
+//! Windows; their folder is opened on Linux).
 
 use std::path::Path;
 
@@ -15,6 +17,9 @@ const RUNNABLE: &[&str] = &[
     "exe", "com", "bat", "cmd", "ps1", "psm1", "psd1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "msi", "msp", "mst",
     "scr", "pif", "lnk", "url", "hta", "cpl", "reg", "appref-ms", "application", "jar", "msc", "gadget", "inf",
     "scf", "settingcontent-ms", "appx", "msix", "appxbundle", "msixbundle", "chm",
+    // Linux: shell and script files, launchers, and self-running packages.
+    "sh", "bash", "zsh", "fish", "py", "pl", "rb", "php", "desktop", "appimage", "run", "bin", "command", "deb",
+    "rpm", "flatpakref", "flatpakrepo",
 ];
 
 fn is_runnable(path: &Path) -> bool {
@@ -22,9 +27,46 @@ fn is_runnable(path: &Path) -> bool {
     if RUNNABLE.contains(&ext.as_str()) {
         return true;
     }
-    // Anything else this PC treats as a program (PATHEXT), e.g. .py when Python registered it.
-    let pathext = std::env::var("PATHEXT").unwrap_or_default().to_ascii_lowercase();
-    !ext.is_empty() && pathext.split(';').any(|p| p.trim_start_matches('.') == ext)
+    #[cfg(windows)]
+    {
+        // Anything else this PC treats as a program (PATHEXT), e.g. .py when Python registered it.
+        let pathext = std::env::var("PATHEXT").unwrap_or_default().to_ascii_lowercase();
+        !ext.is_empty() && pathext.split(';').any(|p| p.trim_start_matches('.') == ext)
+    }
+    #[cfg(not(windows))]
+    {
+        // A file with any execute bit, or one that starts with `#!`, is a program whatever it's called.
+        use std::io::Read;
+        use std::os::unix::fs::PermissionsExt;
+        let Ok(meta) = path.metadata() else { return false };
+        if meta.permissions().mode() & 0o111 != 0 {
+            return true;
+        }
+        let mut head = [0u8; 2];
+        std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut head)).is_ok() && &head == b"#!"
+    }
+}
+
+/// Hands one path or URL to the desktop's default handler. The argument always starts with `/` or
+/// `http`, never `-`, so it can't be read as an option. The child is reaped on a thread so it doesn't
+/// linger as a zombie.
+#[cfg(not(windows))]
+fn xdg_open(target: &std::ffi::OsStr) -> Result<(), String> {
+    use std::process::{Command, Stdio};
+    let mut child = Command::new("xdg-open")
+        .arg(target)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => "xdg-open isn't installed, so links and files can't be opened".to_string(),
+            _ => format!("Couldn't open {}: {e}", target.to_string_lossy()),
+        })?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
 }
 
 /// How a file was handled: opened in its app, or shown in Explorer because it's a program.
@@ -68,8 +110,14 @@ pub fn open_file(path: String) -> Result<Opened, String> {
     }
     #[cfg(not(windows))]
     {
-        let _ = reveal;
-        Err("Opening files is only supported on Windows for now".into())
+        if reveal {
+            // Show the folder rather than run the program. (There's no portable "select this file".)
+            xdg_open(file.parent().unwrap_or(&file).as_os_str())?;
+            Ok(Opened::Revealed)
+        } else {
+            xdg_open(file.as_os_str())?;
+            Ok(Opened::Opened)
+        }
     }
 }
 
@@ -88,8 +136,7 @@ pub fn open_folder(path: String) -> Result<(), String> {
     }
     #[cfg(not(windows))]
     {
-        let _ = dir;
-        Err("Opening folders is only supported on Windows for now".into())
+        xdg_open(dir.as_os_str())
     }
 }
 
@@ -126,8 +173,7 @@ pub fn open_url(url: String) -> Result<(), String> {
     }
     #[cfg(not(windows))]
     {
-        let _ = url;
-        Err("Opening links is only supported on Windows for now".into())
+        xdg_open(std::ffi::OsStr::new(url))
     }
 }
 
@@ -144,6 +190,27 @@ mod tests {
         for f in ["song.wav", "notes.md", "pic.png", "data.json", "README", "clip.mp4"] {
             assert!(!is_runnable(Path::new(f)), "{f}");
         }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn linux_programs_are_never_run() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("keerow-runnable-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let make = |name: &str, body: &str, mode: u32| {
+            let p = dir.join(name);
+            std::fs::write(&p, body).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)).unwrap();
+            p
+        };
+        assert!(is_runnable(&make("tool", "binary", 0o755)), "an execute bit");
+        assert!(is_runnable(&make("script", "#!/bin/sh\necho hi\n", 0o644)), "a #! line");
+        assert!(is_runnable(&make("setup.sh", "echo hi", 0o644)), "a script extension");
+        assert!(is_runnable(&make("app.desktop", "[Desktop Entry]", 0o644)), "a launcher");
+        assert!(!is_runnable(&make("notes.md", "# hello", 0o644)));
+        assert!(!is_runnable(&make("README", "plain text", 0o644)));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

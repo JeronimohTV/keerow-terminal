@@ -6,6 +6,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import "@xterm/xterm/css/xterm.css";
 import type { Theme } from "./theme";
 import { openLink } from "./links";
+import { readClipboard, writeClipboard } from "./clipboard";
 
 interface Spawned {
   id: number;
@@ -252,7 +253,7 @@ export class ShellPane implements Pane {
     const text = this.term.getSelection();
     if (!text) return false;
     try {
-      await invoke("clipboard_write", { text });
+      await writeClipboard(text);
       this.term.clearSelection();
     } catch (e) {
       console.error("Copy failed:", e);
@@ -261,7 +262,7 @@ export class ShellPane implements Pane {
   }
 
   private async paste() {
-    const text = await invoke<string>("clipboard_read").catch(() => "");
+    const text = await readClipboard();
     if (text && !this.disposed) this.term.paste(text); // the pane may have closed while the clipboard was read
   }
 

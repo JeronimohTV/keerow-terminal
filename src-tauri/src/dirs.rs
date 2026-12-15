@@ -5,8 +5,13 @@
 
 use std::path::{Path, PathBuf};
 
+#[cfg(windows)]
+const HOME_VAR: &str = "USERPROFILE";
+#[cfg(not(windows))]
+const HOME_VAR: &str = "HOME";
+
 pub fn home() -> Result<PathBuf, String> {
-    std::env::var_os("USERPROFILE").map(PathBuf::from).ok_or_else(|| "USERPROFILE isn't set".into())
+    std::env::var_os(HOME_VAR).map(PathBuf::from).ok_or_else(|| format!("{HOME_VAR} isn't set"))
 }
 
 /// Resolve `path` (absolute, relative to `base`, or starting with `~`) to an existing directory.

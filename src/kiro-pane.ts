@@ -16,6 +16,7 @@ import { InfoPanel, SHOW_SESSION_LIST } from "./kiro/info-panel";
 import { READS_NEEDED, isInside, isWrite, outsidePaths } from "./kiro/project-hint";
 import type { Theme } from "./theme";
 import { el } from "./dom";
+import { writeClipboard } from "./clipboard";
 
 export type KiroActivity = "idle" | "busy" | "waiting";
 
@@ -574,7 +575,7 @@ export class KiroPane {
       changeFolder: (p) => this.changeFolder(p),
       lastResponses: (n) => this.responses.slice(-n).reverse(),
       clearHistory: () => this.editor.clearHistory(),
-      copy: (t) => invoke("clipboard_write", { text: t }),
+      copy: (t) => writeClipboard(t),
       quit: () => this.quit(),
       commands: () => this.menuEntries().map((m) => ({ name: m.name, description: m.description, available: m.available })),
     };
