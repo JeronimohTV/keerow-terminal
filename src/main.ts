@@ -22,10 +22,27 @@ const statusText = $("#status-text");
 const menu = $("#profile-menu");
 const closeMenu = () => (menu.hidden = true);
 
+let lastStatus = { shell: "Starting", running: true };
+let noticeTimer: number | undefined;
+const showStatus = () => {
+  statusDot.classList.toggle("off", !lastStatus.running);
+  statusText.textContent = lastStatus.running ? lastStatus.shell : `${lastStatus.shell} · exited`;
+  statusText.title = "";
+};
+
 Workspace.create($("#workspace"), $("#tabs"), theme, {
   onStatus(shell, running) {
-    statusDot.classList.toggle("off", !running);
-    statusText.textContent = running ? shell : `${shell} · exited`;
+    lastStatus = { shell, running };
+    window.clearTimeout(noticeTimer);
+    showStatus();
+  },
+  // A request that couldn't be done: say so in the status bar for a few seconds, then go back to the pane's status.
+  onNotice(text) {
+    statusDot.classList.add("off");
+    statusText.textContent = text;
+    statusText.title = text;
+    window.clearTimeout(noticeTimer);
+    noticeTimer = window.setTimeout(showStatus, 6000);
   },
 })
   .then((ws) => {

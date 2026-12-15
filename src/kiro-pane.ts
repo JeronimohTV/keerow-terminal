@@ -762,6 +762,12 @@ export class KiroPane {
     }
   }
 
+  /** The agent is gone and there's no shell to fall back to: say why, and leave the pane open to read it. */
+  showFailure(text: string) {
+    this.notice(text, "error");
+    this.setBusy(false);
+  }
+
   private quit() {
     this.quitting = true;
     this.events.onQuit?.(null);

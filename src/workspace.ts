@@ -79,6 +79,8 @@ interface Tab {
 export interface WorkspaceEvents {
   /** Active pane changed or its shell started or stopped. */
   onStatus?: (shell: string, running: boolean) => void;
+  /** Something the user asked for couldn't be done (for example: there is no shell). Shown briefly. */
+  onNotice?: (text: string) => void;
 }
 
 const h = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string) => {
@@ -110,8 +112,7 @@ export class Workspace {
   static async create(content: HTMLElement, tabStrip: HTMLElement, theme: Theme, events?: WorkspaceEvents) {
     await Promise.all([invoke("pty_reset"), invoke("acp_reset")]);
     const [shells, build] = await Promise.all([invoke<Profile[]>("pty_profiles"), invoke<number>("os_build").catch(() => 0)]);
-    // Every pane falls back to a shell (and Kiro runs from one), so without any there's nothing to open.
-    if (!shells.length) throw new Error("no shell was found (looked for PowerShell, Command Prompt, Git Bash and WSL)");
+    // No shell is fine: Kiro panes work without one. A shell is only needed when the user asks for one.
     setWindowsBuild(build);
     return new Workspace(content, tabStrip, theme, [KIRO_PROFILE, ...shells], events);
   }
@@ -128,9 +129,14 @@ export class Workspace {
 
   // ── Panes ─────────────────────────────
 
-  /** The default shell: the first backend profile (PowerShell 7 if installed, else Windows PowerShell). */
-  private get defaultShell() {
-    return this.profiles.find((p) => p.id !== KIRO_PROFILE.id)!.id;
+  /** The default shell: the first backend profile (PowerShell 7 or Windows PowerShell; on Linux, the user's own shell). Undefined when none was found. */
+  private get defaultShell(): string | undefined {
+    return this.profiles.find((p) => p.id !== KIRO_PROFILE.id)?.id;
+  }
+
+  /** Tell the user a shell is needed for what they asked, and that none was found. */
+  private noShell(what: string) {
+    this.events.onNotice?.(`No shell was found on this computer, so keerow-terminal can't ${what}.`);
   }
 
   private makeLeaf(tab: Tab | null, profile: string): Leaf {
@@ -179,10 +185,21 @@ export class Workspace {
   private kiroToShell(leaf: Leaf, reason: string | null) {
     if (leaf.closed) return;
     const cwd = (leaf.pane as KiroPane).workingDir || undefined;
+    const shell = this.defaultShell;
+    if (!shell) {
+      // Nothing to turn the pane into. A deliberate quit closes it; a failure stays on screen so it can be read.
+      if (reason === null) return this.closeLeaf(leaf);
+      leaf.running = false;
+      leaf.activity = "idle";
+      this.updateTaskbar();
+      (leaf.pane as KiroPane).showFailure(reason);
+      this.refresh(leaf);
+      return;
+    }
     leaf.pane.dispose();
     leaf.activity = "idle";
     this.updateTaskbar();
-    leaf.profile = this.defaultShell;
+    leaf.profile = shell;
     leaf.title = null;
     leaf.running = false;
     leaf.pane = this.shellPane(leaf, leaf.profile, reason ? `[${reason}]` : undefined, cwd);
@@ -304,7 +321,9 @@ export class Workspace {
     const tab = this.current;
     if (!tab) return;
     const target = tab.active;
-    const leaf = this.makeLeaf(tab, this.profileIdFor(target));
+    const profile = this.profileIdFor(target);
+    if (!profile) return this.noShell("split a Kiro pane");
+    const leaf = this.makeLeaf(tab, profile);
     const split: Split = { kind: "split", el: h("div", `split ${dir}`), dir, a: target, b: leaf, parent: target.parent };
     split.el.style.flex = target.el.style.flex;
     const divider = h("div", "divider");
@@ -323,7 +342,7 @@ export class Workspace {
   }
 
   /** New panes copy the shell of the pane they split from. Splitting a Kiro pane opens the default shell beside it. */
-  private profileIdFor(leaf: Leaf) {
+  private profileIdFor(leaf: Leaf): string | undefined {
     return leaf.profile === KIRO_PROFILE.id ? this.defaultShell : leaf.profile;
   }
 
@@ -422,7 +441,8 @@ export class Workspace {
 
   // ── Tabs ──────────────────────────────
 
-  newTab(profileId = this.defaultShell) {
+  newTab(profileId: string | undefined = this.defaultShell) {
+    if (!profileId) return this.noShell("open a shell tab");
     const el = h("div", "tab-content");
     const button = h("div", "tab");
     const labelEl = h("span", "tab-label");
