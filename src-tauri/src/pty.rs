@@ -5,7 +5,9 @@
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+#[cfg(windows)]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -52,6 +54,7 @@ impl Ptys {
 /// Temporary: wezterm fixed this on main in 8afe0ad307 (unreleased as of Dec 2026, wezterm#8338).
 /// Once a portable-pty release after 0.9.0 includes it, upgrade and go back to child.clone_killer().
 struct ShellKiller {
+    #[cfg(windows)]
     pid: Option<u32>,
     fallback: Box<dyn ChildKiller + Send + Sync>,
 }
@@ -110,6 +113,7 @@ fn new_token() -> Result<String, String> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
+#[cfg(windows)]
 pub(crate) fn find_on_path(exe: &str) -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?)
         .map(|dir| dir.join(exe))
@@ -136,6 +140,7 @@ pub(crate) fn find_program(name: &str) -> Option<PathBuf> {
 
 /// Git Bash: the machine-wide install (64- or 32-bit), a per-user install, or wherever the
 /// git.exe on PATH lives (Git\cmd\git.exe -> Git\bin\bash.exe).
+#[cfg(windows)]
 fn git_bash() -> Option<PathBuf> {
     let env = |k: &str| std::env::var_os(k).map(PathBuf::from);
     let mut candidates: Vec<PathBuf> = [
@@ -166,11 +171,15 @@ pub struct Profile {
 #[derive(Clone, Copy, PartialEq)]
 enum ShellKind {
     PowerShell,
+    #[cfg(windows)]
     Cmd,
+    /// Git Bash.
+    #[cfg(windows)]
     Bash,
+    #[cfg(windows)]
     Wsl,
     /// bash, zsh or fish on Linux: started as a plain interactive shell.
-    #[cfg_attr(windows, allow(dead_code))]
+    #[cfg(not(windows))]
     Unix,
 }
 
@@ -225,6 +234,7 @@ fn detect_profiles() -> Vec<Profile> {
 /// without WSL, and then only prints how to install it, so it's only offered when `wsl -l -q` lists
 /// something. Asked once per run (profiles are looked up on every spawn). The first call can take a
 /// few seconds while WSL's service starts; past 3 s it's taken as installed.
+#[cfg(windows)]
 fn wsl_has_a_distro(wsl: &Path) -> bool {
     static ANSWER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ANSWER.get_or_init(|| {
@@ -348,6 +358,7 @@ function global:kiro-cli {
 /// anything else runs the real CLI found further along PATH, and `--classic` runs Kiro's own interface
 /// (`chat`), as in PowerShell. Unlike PowerShell's function these need the token in the shell's
 /// environment for as long as the shell lives, so programs started there can read it too.
+#[cfg(windows)]
 const SHIM_CMD: &str = r#"@echo off
 setlocal
 if "%~1"=="" goto open
@@ -374,6 +385,7 @@ call "%REAL%" %ARGS%
 exit /b %errorlevel%
 "#;
 
+#[cfg(windows)]
 const SHIM_BASH: &str = r#"#!/usr/bin/env bash
 if { [ $# -eq 0 ] || { [ $# -eq 1 ] && [ "$1" = chat ]; }; } && [ -n "$KEEROW_TOKEN" ]; then
   printf '\033]7777;keerow;open-kiro-path;%s;%s\033\\' "$KEEROW_TOKEN" "$(pwd -W)"
@@ -400,6 +412,7 @@ esac
 
 /// The folder holding the two shims, written once per run. None if it can't be written: the shell
 /// then just has no `kiro-cli` hook, which is only a convenience.
+#[cfg(windows)]
 fn shim_dir() -> Option<PathBuf> {
     static DIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
     DIR.get_or_init(|| {
@@ -474,6 +487,7 @@ fn encode_command(script: &str) -> String {
 /// (empty when the shim folder couldn't be written, so the pane ignores any open-kiro request).
 /// The PATH is the one the shell would have got anyway (the builder starts from Windows' own
 /// system and user settings, not from this app's environment), with only the shim folder added.
+#[cfg(windows)]
 fn shell_with_shim(cmd: &mut CommandBuilder) -> Result<String, String> {
     let Some(dir) = shim_dir() else { return Ok(String::new()) };
     let token = new_token()?;
@@ -518,16 +532,19 @@ pub fn pty_spawn(
             cmd.args(["-NoLogo", "-NoExit", "-EncodedCommand", &encode_command(STARTUP_SCRIPT)]);
             cmd.env("KEEROW_TOKEN", &token);
         }
+        #[cfg(windows)]
         ShellKind::Bash => {
             cmd.args(["--login", "-i"]);
             cmd.env("TERM", "xterm-256color");
             token = shell_with_shim(&mut cmd)?;
         }
+        #[cfg(windows)]
         ShellKind::Cmd => token = shell_with_shim(&mut cmd)?,
+        #[cfg(windows)]
         ShellKind::Wsl => {}
+        #[cfg(not(windows))]
         ShellKind::Unix => {
             cmd.env("TERM", "xterm-256color");
-            #[cfg(not(windows))]
             if profile.id == "bash"
                 && let Some(rc) = bash_rcfile()
             {
@@ -554,7 +571,11 @@ pub fn pty_spawn(
             return Err(err(e));
         }
     };
-    let killer = ShellKiller { pid: child.process_id(), fallback: child.clone_killer() };
+    let killer = ShellKiller {
+        #[cfg(windows)]
+        pid: child.process_id(),
+        fallback: child.clone_killer(),
+    };
     let id = state.next_id.fetch_add(1, Ordering::Relaxed);
     let session = Arc::new(Session {
         master: Mutex::new(pair.master),
@@ -644,10 +665,12 @@ pub fn pty_kill(state: State<'_, Ptys>, id: u32) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{SHIM_BASH, SHIM_CMD, encode_command};
+    use super::encode_command;
 
+    #[cfg(windows)]
     #[test]
     fn shims_are_the_scripts_their_shells_expect() {
+        use super::{SHIM_BASH, SHIM_CMD};
         // cmd needs CRLF (shim_dir converts) and the bash script must never contain a CR.
         assert!(!SHIM_BASH.contains('\r'));
         assert!(SHIM_BASH.starts_with("#!/usr/bin/env bash\n"));

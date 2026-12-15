@@ -17,23 +17,31 @@ pub fn home() -> Result<PathBuf, String> {
 /// Resolve `path` (absolute, relative to `base`, or starting with `~`) to an existing directory.
 pub fn checked_dir(base: Option<&str>, path: &str) -> Result<PathBuf, String> {
     let path = path.trim().trim_matches('"');
-    // A bare drive like "F:" means that drive's current folder on Windows; users mean its root.
+    // Drive letters are a Windows thing: on Linux "F:" and "C:foo" are ordinary folder names.
+    #[cfg(windows)]
     let drive_root;
-    let path = if path.len() == 2 && path.ends_with(':') && path.as_bytes()[0].is_ascii_alphabetic() {
-        drive_root = format!("{path}\\");
-        drive_root.as_str()
-    } else {
-        path
+    #[cfg(windows)]
+    let path = {
+        // A bare drive like "F:" means that drive's current folder on Windows; users mean its root.
+        if path.len() == 2 && path.ends_with(':') && path.as_bytes()[0].is_ascii_alphabetic() {
+            drive_root = format!("{path}\\");
+            drive_root.as_str()
+        } else {
+            path
+        }
     };
     // "C:foo" is drive-relative: Windows reads it against C:'s own current folder, and joining it
     // onto a base replaces the base. It's nearly always a typo for C:\foo, so say so instead.
-    let b = path.as_bytes();
-    if b.len() > 2 && b[1] == b':' && b[0].is_ascii_alphabetic() && b[2] != b'\\' && b[2] != b'/' {
-        return Err(format!("{path} is relative to a drive's current folder. Use {}:\\{} instead.", &path[..1], &path[2..]));
+    #[cfg(windows)]
+    {
+        let b = path.as_bytes();
+        if b.len() > 2 && b[1] == b':' && b[0].is_ascii_alphabetic() && b[2] != b'\\' && b[2] != b'/' {
+            return Err(format!("{path} is relative to a drive's current folder. Use {}:\\{} instead.", &path[..1], &path[2..]));
+        }
     }
     let candidate = if path == "~" {
         home()?
-    } else if let Some(rest) = path.strip_prefix("~\\").or_else(|| path.strip_prefix("~/")) {
+    } else if let Some(rest) = path.strip_prefix("~/").or_else(|| cfg!(windows).then(|| path.strip_prefix("~\\")).flatten()) {
         home()?.join(rest)
     } else {
         let p = Path::new(path);
@@ -60,10 +68,17 @@ pub fn checked_dir(base: Option<&str>, path: &str) -> Result<PathBuf, String> {
 }
 
 /// `\\server\share`, `//server/share`, `\\?\…` or `\\.\…`: anything that starts with two slashes.
+/// Windows only: there, checking such a path contacts the host. On Linux `//tmp` is just `/tmp`.
+#[cfg(windows)]
 pub(crate) fn is_network_path(p: &Path) -> bool {
     let s = p.as_os_str().to_string_lossy();
     let b = s.as_bytes();
     b.len() >= 2 && matches!(b[0], b'\\' | b'/') && matches!(b[1], b'\\' | b'/')
+}
+
+#[cfg(not(windows))]
+pub(crate) fn is_network_path(_: &Path) -> bool {
+    false
 }
 
 /// The folder a pane should start in: the requested one if valid, otherwise the home folder.
@@ -173,6 +188,13 @@ mod tests {
         assert_eq!(checked_dir(None, "~").unwrap(), dunce::canonicalize(&home).unwrap());
         let parent = home.parent().unwrap().display().to_string();
         assert_eq!(checked_dir(Some(&home.display().to_string()), "..").unwrap(), dunce::canonicalize(&parent).unwrap());
+        assert!(checked_dir(None, "definitely-not-a-real-folder").is_err());
+        assert!(checked_dir(Some(&home.display().to_string()), "definitely-not-a-real-folder").is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn lists_a_drive_root() {
         assert!(checked_dir(None, r"C:\definitely\not\a\real\folder").is_err());
         assert_eq!(checked_dir(None, "c:").unwrap(), dunce::canonicalize(r"C:\").unwrap());
         let listed = list_folder(r"C:\".into()).unwrap().dirs;
@@ -180,6 +202,7 @@ mod tests {
         assert!(!listed.iter().any(|n| n.eq_ignore_ascii_case("System Volume Information")));
     }
 
+    #[cfg(windows)]
     #[test]
     fn rejects_drive_relative_paths() {
         let home = home().unwrap().display().to_string();
@@ -190,6 +213,7 @@ mod tests {
     }
 
     /// Refused before any disk or network access: 10.255.255.1 doesn't answer, so a lookup would take ~20 s.
+    #[cfg(windows)]
     #[test]
     fn rejects_network_paths_without_contacting_the_host() {
         let start = std::time::Instant::now();
@@ -202,6 +226,25 @@ mod tests {
         assert!(start.elapsed() < std::time::Duration::from_secs(2), "took {:?}", start.elapsed());
         // Local paths still work.
         assert!(checked_dir(None, r"C:\Windows").is_ok());
+    }
+
+    /// On Linux a colon or a double slash is nothing special: they are plain folder and path names.
+    #[cfg(not(windows))]
+    #[test]
+    fn windows_path_rules_do_not_apply() {
+        let root = dunce::canonicalize(std::env::temp_dir()).unwrap().join(format!("keerow-dirs-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("C:foo")).unwrap();
+        std::fs::create_dir_all(root.join("F:")).unwrap();
+        let base = root.display().to_string();
+        assert_eq!(checked_dir(Some(&base), "C:foo").unwrap(), root.join("C:foo"));
+        assert_eq!(checked_dir(Some(&base), "F:").unwrap(), root.join("F:"));
+        // `//tmp` is `/tmp`, not a network share.
+        assert!(checked_dir(None, "//tmp").is_ok());
+        // `~/x` still means the home folder, and `~\x` is just a name.
+        assert!(checked_dir(None, "~").is_ok());
+        assert!(checked_dir(Some(&base), "~\\x").is_err());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// A scratch folder under %TEMP% with one of each kind of subfolder.
