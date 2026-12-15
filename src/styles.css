@@ -453,9 +453,11 @@ a.md-link:hover { text-decoration-color: currentColor; }
   font: inherit;
   line-height: 1.5;
   caret-color: var(--c-accent-soft);
+  scrollbar-width: thin;
+  scrollbar-color: var(--c-border) transparent;
 }
 .kiro-input::placeholder { color: var(--c-text-muted); opacity: 0.6; }
-.kiro.busy .kiro-prompt { animation: pulse 1s ease-in-out infinite; }
+.kiro.busy .kiro-prompt, .kiro.busy .kiro-input::placeholder { animation: pulse 1s ease-in-out infinite; }
 /* Connecting: a bar slides along the prompt area's top line (`--prompt-h` is its height, set by the pane). */
 .kiro-loading { position: absolute; left: 0; right: 0; bottom: calc(var(--prompt-h, 0px) - 1px); height: 2px; overflow: hidden; pointer-events: none; z-index: 1; }
 .kiro-loading[hidden] { display: none; }
