@@ -1,0 +1,13 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "targets": ["deb", "appimage"],
+    "category": "Utility",
+    "shortDescription": "An unofficial, fan-made terminal for Kiro CLI",
+    "linux": {
+      "deb": {
+        "recommends": ["xdg-utils"]
+      }
+    }
+  }
+}
