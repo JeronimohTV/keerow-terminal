@@ -26,7 +26,7 @@ dist-ssr
 # Planning doc, kept local
 SPEC.md
 # Session handover notes, kept local
-HANDOVER.md
+HANDOVER*.md
 CODE-REVIEW.md
 # Upstream bug notes and the to-do list, kept local
 KNOWN-ISSUES-UPSTREAM.md
