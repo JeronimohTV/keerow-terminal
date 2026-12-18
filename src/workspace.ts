@@ -48,6 +48,8 @@ interface Leaf {
   parent: Split | null;
   /** Profile id: "kiro" or a shell id. */
   profile: string;
+  /** The shell this pane was before `kiro-cli` turned it into Kiro, so `/quit` can go back to it. */
+  shellProfile?: string;
   /** Status bar text: the shell name, or Kiro's status. */
   shell: string;
   title: string | null;
@@ -185,7 +187,9 @@ export class Workspace {
   private kiroToShell(leaf: Leaf, reason: string | null) {
     if (leaf.closed) return;
     const cwd = (leaf.pane as KiroPane).workingDir || undefined;
-    const shell = this.defaultShell;
+    // Back to the shell this pane started as, if it's still installed; otherwise the default shell.
+    const shell = this.profiles.some((p) => p.id === leaf.shellProfile) ? leaf.shellProfile : this.defaultShell;
+    leaf.shellProfile = undefined;
     if (!shell) {
       // Nothing to turn the pane into. A deliberate quit closes it; a failure stays on screen so it can be read.
       if (reason === null) return this.closeLeaf(leaf);
@@ -211,6 +215,7 @@ export class Workspace {
     if (leaf.closed) return;
     leaf.pane.dispose();
     leaf.activity = "idle";
+    if (leaf.profile !== KIRO_PROFILE.id) leaf.shellProfile = leaf.profile;
     leaf.profile = KIRO_PROFILE.id;
     leaf.title = null;
     leaf.running = false;

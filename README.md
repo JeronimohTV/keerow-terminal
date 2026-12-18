@@ -39,7 +39,7 @@
 
 ## What it is
 
-A lightweight, standalone Windows terminal built with [Tauri](https://tauri.app). It opens straight into Kiro CLI, drawn in its own clean layout, and it's still a proper terminal for everything else.
+A lightweight, standalone terminal for Windows and Linux, built with [Tauri](https://tauri.app). It opens straight into Kiro CLI, drawn in its own clean layout, and it's still a proper terminal for everything else.
 
 Instead of wrapping Kiro's own terminal interface, keerow-terminal talks to Kiro CLI over the [Agent Client Protocol](https://agentclientprotocol.com) (`kiro-cli acp`) and draws every reply, tool call and approval itself. That's what lets it look and behave differently from the stock CLI.
 
@@ -53,7 +53,7 @@ Instead of wrapping Kiro's own terminal interface, keerow-terminal talks to Kiro
 - **Links:** web links in Kiro's replies open in your browser with a click. In shell tabs, Ctrl+click a link, as in Windows Terminal. Only `http` and `https` links open.
 - **Approvals:** when Kiro asks for permission, you get a card with its options. Click one or press its number key. keerow-terminal never answers for you. Each card shows what the tool will actually do: the shell command, the files it touches, and the change as a coloured diff. Whether Kiro asks at all depends on your Kiro settings: with **Autopilot** on, or the **Approve for me** policy, Kiro runs some tools without asking. The policy is always shown above the input, and you can change it with `/autopilot` and `/permissions`.
 - **Info panel:** the left panel shows the time and date, today's weather where you are, and the folder Kiro works in with its subfolders. Click a subfolder (or `../`) to work there, or **Browse…** to pick any folder. If you're mid-conversation, it asks first, because changing folder starts a new conversation. Under the folders it lists the files Kiro changed this session, newest first, with the lines added and removed (click one to open the tool call that changed it). Below that are the MCP servers Kiro has loaded, with a status dot and tool count, and any skills it can use. Each list only shows when there's something in it. Themes can move or hide it, or turn the weather off (`layout.info`).
-- **Working folder:** you can also type `/cd` to pick another folder. `/cd F:\Code\my-project` and relative paths like `/cd ..` work too. In a PowerShell, Command Prompt or Git Bash tab, typing `kiro-cli` turns that tab into Kiro, working in the tab's current folder. `/quit` takes you back to a shell in the same folder. `kiro-cli --classic` still runs Kiro's own interface in the shell.
+- **Working folder:** you can also type `/cd` to pick another folder. `/cd F:\Code\my-project` and relative paths like `/cd ..` work too. In a shell tab (PowerShell, Command Prompt and Git Bash on Windows; bash, zsh and fish on Linux), typing `kiro-cli` turns that tab into Kiro, working in the tab's current folder. `/quit` takes you back to a shell in the same folder. `kiro-cli --classic` still runs Kiro's own interface in the shell.
 - **Session HUD:** the model, effort, allow policy and context used are always visible above the input. Click any of them to change it.
 - **Slash commands:** type `/` for a menu with your custom agents, steering docs and prompts, plus Kiro CLI's built-ins: `/model`, `/effort`, `/agent`, `/plan`, `/spec`, `/autopilot`, `/permissions`, `/cd`, `/clear`, `/chat`, `/sessions`, `/compact`, `/context`, `/recap`, `/copy`, `/history clear`, `/title`, `/tools`, `/mcp`, `/help` and `/quit`. The few that need Kiro's own interface (like `/fullscreen` or `/checkpoint`) are marked in the menu. Run `kiro-cli chat` in a shell tab to use them.
 - **Prompt box:** Enter sends and Shift+Enter adds a line. Up on the first line and Down on the last line step through your earlier prompts, which are kept between sessions. Brackets and quotes close themselves and wrap a selection, and Tab and Shift+Tab indent.
@@ -63,10 +63,10 @@ Instead of wrapping Kiro's own terminal interface, keerow-terminal talks to Kiro
 - **Engines:** type `kiro-cli --v2` to switch to the previous Kiro experience, and `kiro-cli --v3` to switch back.
 
 ### Terminal
-- **Shells:** your installed shells are picked up automatically: PowerShell 7, Windows PowerShell, Command Prompt, Git Bash and WSL.
-- **Real terminal:** shells run over ConPTY, the same Windows console layer Windows Terminal uses, so colours, full-screen apps and resizing all work.
+- **Shells:** your installed shells are picked up automatically. On Windows: PowerShell 7, Windows PowerShell, Command Prompt, Git Bash and WSL. On Linux: your `$SHELL` first, then bash, zsh, fish and PowerShell (`pwsh`) if installed.
+- **Real terminal:** shells run over a real pseudo-terminal (ConPTY on Windows, a Unix pty on Linux), so colours, full-screen apps and resizing all work.
 - **Tabs and splits:** split right or down, drag the divider to resize, and move between panes with the keyboard.
-- **Familiar shortcuts:** copy, paste and the other shortcuts work like Windows Terminal.
+- **Familiar shortcuts:** copy, paste and the other shortcuts work like Windows Terminal, on both platforms.
 - **Tidy prompt:** the default PowerShell prompt drops the `PS` prefix. A custom prompt from your profile is left alone.
 - **Never vanishes:** `exit` closes a pane, but the last pane in the window stays open and offers a restart.
 
@@ -83,13 +83,15 @@ Instead of wrapping Kiro's own terminal interface, keerow-terminal talks to Kiro
 | New tab from the picker (1 = Kiro CLI) | Ctrl+Shift+1…9 |
 | Close pane | Ctrl+Shift+W |
 | Next / previous tab | Ctrl+Tab / Ctrl+Shift+Tab |
-| Go to tab *n* | Ctrl+Alt+1…9 |
+| Go to tab *n* | Ctrl+Alt+1…9, and Alt+1…9 on Linux |
 | Split right / split down | Alt+Shift+= / Alt+Shift+- |
 | Move between panes | Alt+Arrow keys |
 | Copy | Ctrl+C with text selected, or Ctrl+Shift+C |
 | Paste | Ctrl+V, Ctrl+Shift+V, or right-click |
 
 On Windows, Ctrl+Alt is also AltGr. On keyboard layouts where AltGr plus a digit types a character (German, Polish, Czech, French AZERTY and others), Ctrl+Alt+that digit types the character instead of switching tabs. Use Ctrl+Tab there.
+
+On Linux, many desktops keep Ctrl+Alt+digit for switching workspaces, so it may never reach the app (on GNOME it doesn't). Use Alt+1…9 instead. If you have more than one keyboard layout, Alt+Shift (the split shortcuts) may also switch layouts on your desktop.
 
 In a Kiro pane:
 
@@ -103,10 +105,24 @@ In a Kiro pane:
 
 ## Requirements
 
-- Windows 10 or 11. WebView2 comes with Windows.
+- **Windows:** Windows 10 or 11. WebView2 comes with Windows.
+- **Linux:** a recent distro with GTK 3 and WebKitGTK 4.1 (`libwebkit2gtk-4.1-0` and `libgtk-3-0` on Debian and Ubuntu). `xdg-utils` is used to open links, files and folders. It has been tried on Zorin OS 18 (Ubuntu 24.04 base) with GNOME on Wayland. Other desktops, X11 and other distros haven't been tried yet.
 - [Kiro CLI](https://kiro.dev/cli/), installed and signed in with `kiro-cli login`. keerow-terminal never sees or stores your credentials. It runs your own `kiro-cli`, which handles sign-in itself.
 
+## Install on Linux
+
+There aren't any published downloads yet, so build the packages yourself (see below). `npm run tauri build` makes two:
+
+- **`.deb`** (about 2.4 MB), in `src-tauri/target/release/bundle/deb/`. Install it with `sudo apt install ./keerow-terminal_<version>_amd64.deb`. Remove it with `sudo apt remove keerow-terminal`.
+- **AppImage** (about 80 MB), in `src-tauri/target/release/bundle/appimage/`. Make it executable and run it. The first time it runs, it adds a menu entry and its icon under `~/.local/share`. If you move or delete the AppImage, the entry points at the old path until the next launch.
+
+If you start the app from the menu, it has a bare `PATH`. When it can't find `kiro-cli`, it asks your login shell for its `PATH` once and uses that.
+
+On Linux, typing `kiro-cli` in a shell tab is handled by a shell function that bash, zsh and fish load at startup. Unlike on Windows, the open-Kiro secret never sits in the environment of programs you start. In fish, your own `config.fish` runs first and could see it.
+
 ## Build from source
+
+### Windows
 
 You'll need:
 - [Rust](https://rustup.rs) with the MSVC toolchain, plus the [Visual Studio C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/)
@@ -118,13 +134,26 @@ npm run tauri dev     # run in dev mode
 npm run tauri build   # build an installer into src-tauri/target/release/bundle
 ```
 
+### Linux
+
+You'll need:
+- The system packages Tauri 2 needs. On Debian and Ubuntu: `build-essential curl wget file libssl-dev libxdo-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev`. For other distros, see the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/#linux).
+- [Rust](https://rustup.rs) (a recent stable toolchain)
+- [Node.js](https://nodejs.org) 20 or newer
+
+```bash
+npm install
+npm run tauri dev     # run in dev mode
+npm run tauri build   # build the .deb and AppImage (about 3 minutes; downloads linuxdeploy from GitHub)
+```
+
 There aren't any published installers yet, so building from source is the way to try it for now.
 
 ## Customising
 
 - **Theme:** colours, fonts, spacing, the welcome text and the ghost's size and position are all in [`src/themes/keerow-dark.json`](src/themes/keerow-dark.json). In dev mode, saving the file reloads the window. In welcome text, `**bold**` uses the light accent colour and `==text==` uses the yellow `callout` colour.
 - **Ghost:** the art is [`src/themes/keerow-ghost.txt`](src/themes/keerow-ghost.txt), drawn with block characters (`█ ▀ ▄`). The app turns every half-block into a dot.
-- **App icon:** generated from the same ghost art. To recolour it, run:
+- **App icon:** generated from the same ghost art. To recolour it on Windows, run:
   ```powershell
   powershell -ExecutionPolicy Bypass -File scripts\make-icon.ps1 -Purple '#8B3290'
   ```
@@ -134,7 +163,7 @@ There aren't any published installers yet, so building from source is the way to
 - The app only ever starts your shells and `kiro-cli acp`. The window can't ask it to run anything else.
 - Kiro's replies are fully escaped before they're shown, so a reply can't inject anything into the app.
 - No telemetry, accounts or tracking. The weather widget is the only thing that calls out: it looks up a rough location from your IP address ([geojs.io](https://www.geojs.io)) and the forecast from [Open-Meteo](https://open-meteo.com), every 30 minutes. Set `layout.info.weather` to `false` to switch it off. Your prompt history is stored only on this PC, in the app's own storage.
-- **Known limitation:** typing `kiro-cli` in a Command Prompt or Git Bash tab opens a Kiro pane through a private message that carries a per-tab secret. In PowerShell tabs that secret is kept out of the environment. In Command Prompt and Git Bash tabs it stays in the tab's environment, so programs you start there can read it. It still stops text that a file, an ssh session or a build log prints from faking the request. A program you run in the tab could fake it, and the most that does is open a Kiro pane in a folder of its choosing. Fixing this is the top item under "Coming next".
+- **Known limitation (Windows only):** typing `kiro-cli` in a Command Prompt or Git Bash tab opens a Kiro pane through a private message that carries a per-tab secret. In PowerShell tabs that secret is kept out of the environment. In Command Prompt and Git Bash tabs it stays in the tab's environment, so programs you start there can read it. It still stops text that a file, an ssh session or a build log prints from faking the request. A program you run in the tab could fake it, and the most that does is open a Kiro pane in a folder of its choosing. Fixing this is the top item under "Coming next".
 
 ## Coming next
 
@@ -144,8 +173,7 @@ There aren't any published installers yet, so building from source is the way to
 - Git status in the info panel (branch, changed files, ahead or behind), shown only when you're working in a code project
 - A handover doc link in the prompt area: one click writes up where the session is (what was done, what's next, open questions) so you or another session can pick it up later
 - A settings screen, hot-reloading themes, and shareable theme packs
-- Published Windows installers
-- A Linux build
+- Published Windows and Linux installers, and an `.rpm` package
 
 ## Credits
 
