@@ -1,12 +1,27 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "bundle": {
-    "targets": ["deb", "appimage"],
+    "targets": [
+      "deb",
+      "rpm",
+      "appimage"
+    ],
     "category": "Utility",
     "shortDescription": "An unofficial, fan-made terminal for Kiro CLI",
     "linux": {
       "deb": {
-        "recommends": ["xdg-utils"]
+        "recommends": [
+          "xdg-utils"
+        ]
+      },
+      "rpm": {
+        "depends": [
+          "webkit2gtk4.1",
+          "gtk3"
+        ],
+        "recommends": [
+          "xdg-utils"
+        ]
       }
     }
   }
