@@ -13,7 +13,7 @@ import { consentAnswer, consentOf, durationChoices, ruleChoices } from "./kiro/c
 import { fileChange, mergeToolInfo, renderToolCall, renderToolDetails, type ToolInfo } from "./kiro/tool-details";
 import { ActivityPanel, activityEntry } from "./kiro/activity";
 import { InfoPanel, SHOW_SESSION_LIST } from "./kiro/info-panel";
-import { READS_NEEDED, isInside, isWrite, outsidePaths } from "./kiro/project-hint";
+import { READS_NEEDED, isInside, isWrite, outsidePaths, pathKey } from "./kiro/project-hint";
 import type { Theme } from "./theme";
 import { el } from "./dom";
 import { writeClipboard } from "./clipboard";
@@ -605,8 +605,8 @@ export class KiroPane {
     void (async () => {
       const root: string | null = await invoke<string | null>("find_project_root", { path: paths[0] }).catch(() => null);
       if (!root || this.quitting) return;
-      const key = root.toLowerCase();
-      if (this.hintDismissed.has(key) || key === this.state.panelFolder.toLowerCase()) return;
+      const key = pathKey(root);
+      if (this.hintDismissed.has(key) || key === pathKey(this.state.panelFolder)) return;
       const seen = this.hintReads.get(key) ?? { root, reads: 0 };
       if (!write) seen.reads++;
       this.hintReads.set(key, seen);
@@ -624,8 +624,8 @@ export class KiroPane {
     const root = this.hintPending;
     if (!root || this.offering || this.busy || this.replaying || this.quitting) return;
     this.hintPending = null;
-    const key = root.toLowerCase();
-    if (this.hintDismissed.has(key) || key === this.state.panelFolder.toLowerCase()) return;
+    const key = pathKey(root);
+    if (this.hintDismissed.has(key) || key === pathKey(this.state.panelFolder)) return;
     this.hintDismissed.add(key);
     this.offering = true;
     try {
@@ -690,7 +690,7 @@ export class KiroPane {
     } catch (e) {
       return this.notice(String(e), "error");
     }
-    if (dir.toLowerCase() === this.cwd.toLowerCase()) return this.notice(`Already working in ${dir}.`);
+    if (pathKey(dir) === pathKey(this.cwd)) return this.notice(`Already working in ${dir}.`);
     const previous = this.cwd;
     const shownBefore = this.state.panelFolder;
     this.cwd = dir;

@@ -29,11 +29,11 @@ export function isWrite(info: ToolInfo): boolean {
 }
 
 /** Forward slashes, no trailing slash. Lower-cased only for Windows paths: Linux file names are case-sensitive. */
-const slashed = (p: string) => (WINDOWS_PATH.test(p) ? p.replace(/\\/g, "/").toLowerCase() : p).replace(/\/+$/, "");
+export const pathKey = (p: string) => (WINDOWS_PATH.test(p) ? p.replace(/\\/g, "/").toLowerCase() : p).replace(/\/+$/, "");
 
 export function isInside(path: string, folder: string): boolean {
-  const p = slashed(path);
-  const f = slashed(folder);
+  const p = pathKey(path);
+  const f = pathKey(folder);
   return p === f || p.startsWith(f + "/");
 }
 
@@ -81,7 +81,7 @@ export function outsidePaths(info: ToolInfo, cwd: string): string[] {
   return toolPaths(info).filter((p) => {
     if (!ABSOLUTE(p) || p.startsWith("\\\\") || p.startsWith("//")) return false; // network shares aren't followed
     if (cwd && isInside(p, cwd)) return false;
-    const s = slashed(p);
+    const s = pathKey(p);
     return !USER_KIRO.test(s) && !SYSTEM_FOLDER.test(s) && !s.split("/").some((seg) => IGNORED_SEGMENTS.includes(seg.toLowerCase()));
   });
 }

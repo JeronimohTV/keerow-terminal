@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { KiroState } from "./state";
 import { el } from "../dom";
+import { pathKey } from "./project-hint";
 
 /**
  * Left-hand info panel: a clock with today's weather, the folder Kiro works in with its
@@ -230,8 +231,8 @@ export class InfoPanel {
     this.changedHead.textContent = files.length ? `Changed files (${files.length})` : "Changed files";
     if (!files.length) return this.changedList.replaceChildren(el("div", "info-muted", "No changes yet"));
     // Compare with one kind of slash: Kiro can report C:/x/a.txt for a working folder of C:\x.
-    const norm = (p: string) => p.replace(/\\/g, "/").toLowerCase();
-    const base = norm(state.cwd).replace(/\/+$/, "");
+    const norm = pathKey; // lower-cased only for Windows paths
+    const base = norm(state.cwd);
     this.changedList.replaceChildren(
       ...files.map((f) => {
         const inside = base && norm(f.path).startsWith(base) && f.path[base.length] !== undefined && /[\\/]/.test(f.path[base.length]);
