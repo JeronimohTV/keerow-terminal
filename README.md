@@ -164,11 +164,10 @@ There aren't any published installers yet, so building from source is the way to
 - The app only ever starts your shells and `kiro-cli acp`. The window can't ask it to run anything else.
 - Kiro's replies are fully escaped before they're shown, so a reply can't inject anything into the app.
 - No telemetry, accounts or tracking. The weather widget is the only thing that calls out: it looks up a rough location from your IP address ([geojs.io](https://www.geojs.io)) and the forecast from [Open-Meteo](https://open-meteo.com), every 30 minutes. Set `layout.info.weather` to `false` to switch it off. Your prompt history is stored only on this PC, in the app's own storage.
-- **Known limitation (Windows only):** typing `kiro-cli` in a Command Prompt tab opens a Kiro pane through a private message that carries a per-tab secret. In PowerShell and Git Bash tabs that secret is kept out of the environment. Command Prompt has no way to hide a variable from the programs it starts, so there the secret stays in the tab's environment and programs you start there can read it. It still stops text that a file, an ssh session or a build log prints from faking the request. A program you run in the tab could fake it, and the most that does is open a Kiro pane in a folder of its choosing. Fixing this is the top item under "Coming next".
+- **Known limitation (Windows only):** typing `kiro-cli` in a Command Prompt tab opens a Kiro pane through a private message that carries a per-tab secret. In PowerShell and Git Bash tabs that secret is kept out of the environment. Command Prompt has no way to hide a variable from the programs it starts, so there the secret stays in the tab's environment and programs you start there can read it. It still stops text that a file, an ssh session or a build log prints from faking the request. A program you run in the tab could fake it, and the most that does is open a Kiro pane in a folder of its choosing. This is a known and accepted limitation.
 
 ## Coming next
 
-- **Close the Command Prompt token gap** (see "Known limitation" under Safety): stop leaving the open-Kiro secret in that tab's environment
 - A clickable session list you can always see (resuming and renaming already work through `/sessions`)
 - A full code-editor input (CodeMirror): multiple cursors, find and replace, and syntax highlighting for pasted code
 - Git status in the info panel (branch, changed files, ahead or behind), shown only when you're working in a code project
