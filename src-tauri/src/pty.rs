@@ -350,12 +350,13 @@ function global:kiro-cli {
 }
 "#;
 
-/// `kiro-cli` for Command Prompt and Git Bash, which have no startup script of ours: two small
-/// scripts in a folder that goes first on the shell's PATH. Typing `kiro-cli` or `kiro-cli chat` on its
+/// `kiro-cli` for Command Prompt, which has no startup script of ours: a small script in a folder
+/// that goes first on the shell's PATH. Typing `kiro-cli` or `kiro-cli chat` on its
 /// own prints the private open-kiro OSC (token, then the folder as plain text, closed with ST);
 /// anything else runs the real CLI found further along PATH, and `--classic` runs Kiro's own interface
-/// (`chat`), as in PowerShell. Unlike PowerShell's function these need the token in the shell's
-/// environment for as long as the shell lives, so programs started there can read it too.
+/// (`chat`), as in PowerShell. Unlike PowerShell's function this needs the token in the shell's
+/// environment for as long as the shell lives, so programs started there can read it too (Command
+/// Prompt has no variable that child programs can't see). Git Bash uses `GITBASH_RC` instead.
 #[cfg(windows)]
 const SHIM_CMD: &str = r#"@echo off
 setlocal
@@ -383,43 +384,69 @@ call "%REAL%" %ARGS%
 exit /b %errorlevel%
 "#;
 
-#[cfg(windows)]
-const SHIM_BASH: &str = r#"#!/usr/bin/env bash
-if { [ $# -eq 0 ] || { [ $# -eq 1 ] && [ "$1" = chat ]; }; } && [ -n "$KEEROW_TOKEN" ]; then
-  printf '\033]7777;keerow;open-kiro-path;%s;%s\033\\' "$KEEROW_TOKEN" "$(pwd -W)"
-  exit 0
-fi
-self="$(cd "$(dirname "$0")" && pwd)"
-args=()
-for a in "$@"; do [ "$a" = --classic ] || args+=("$a"); done
-[ $# -gt 0 ] && [ ${#args[@]} -eq 0 ] && args=(chat)
-real=""
-IFS=: read -ra dirs <<<"$PATH"
-for d in "${dirs[@]}"; do
-  [ "$(cd "$d" 2>/dev/null && pwd)" = "$self" ] && continue
-  for n in kiro-cli.exe kiro-cli.cmd kiro-cli; do
-    if [ -f "$d/$n" ]; then real="$d/$n"; break 2; fi
-  done
-done
-if [ -z "$real" ]; then echo "kiro-cli is not installed or not on PATH." >&2; exit 1; fi
-case "$real" in
-  *.cmd) exec cmd //c "$(cygpath -w "$real")" "${args[@]}" ;;
-  *) exec "$real" "${args[@]}" ;;
-esac
-"#;
-
-/// The folder holding the two shims, written once per run. None if it can't be written: the shell
-/// then just has no `kiro-cli` hook, which is only a convenience.
+/// The folder holding the Command Prompt shim, written once per run. None if it can't be written: the
+/// shell then just has no `kiro-cli` hook, which is only a convenience.
 #[cfg(windows)]
 fn shim_dir() -> Option<PathBuf> {
     static DIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
     DIR.get_or_init(|| {
         let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("dev.jeronimohtv.keerow-terminal").join("shims");
         std::fs::create_dir_all(&dir).ok()?;
-        // Batch files need CRLF line ends; the bash script must keep plain LF.
+        // Batch files need CRLF line ends.
         std::fs::write(dir.join("kiro-cli.cmd"), SHIM_CMD.replace('\n', "\r\n")).ok()?;
-        std::fs::write(dir.join("kiro-cli"), SHIM_BASH).ok()?;
+        // Older versions also left a bash shim here for Git Bash, which needed the token in the
+        // environment. Remove it.
+        let _ = std::fs::remove_file(dir.join("kiro-cli"));
         Some(dir)
+    })
+    .clone()
+}
+
+/// Startup file for Git Bash, passed with `--rcfile`. Same idea as `BASH_RC` on Linux: the token leaves
+/// the environment first, so the user's profile files and programs started in the tab can't read it.
+/// `--rcfile` is ignored by a login shell, so Git Bash is started as a plain interactive shell and this
+/// file loads what a login shell would: `/etc/profile`, then the first of `~/.bash_profile`,
+/// `~/.bash_login` and `~/.profile`. The function opens Kiro with the folder as a Windows path
+/// (`pwd -W`), base64-encoded. Other arguments run the real CLI (an `.exe`, else a `.cmd`), and
+/// `--classic` runs Kiro's own interface (`chat`).
+#[cfg(windows)]
+const GITBASH_RC: &str = r#"__keerow_token="$KEEROW_TOKEN"
+unset KEEROW_TOKEN
+[ -f /etc/profile ] && . /etc/profile
+for __keerow_f in ~/.bash_profile ~/.bash_login ~/.profile; do
+  if [ -f "$__keerow_f" ]; then . "$__keerow_f"; break; fi
+done
+unset __keerow_f
+kiro-cli() {
+  if [ $# -eq 0 ] || { [ $# -eq 1 ] && [ "$1" = chat ]; }; then
+    printf '\033]7777;keerow;open-kiro;%s;%s\007' "$__keerow_token" "$(printf %s "$(pwd -W)" | base64 -w0)"
+    return 0
+  fi
+  local a args=()
+  for a in "$@"; do [ "$a" = --classic ] || args+=("$a"); done
+  [ ${#args[@]} -eq 0 ] && args=(chat)
+  if command -v kiro-cli.exe >/dev/null 2>&1; then
+    command kiro-cli.exe "${args[@]}"
+  elif command -v kiro-cli.cmd >/dev/null 2>&1; then
+    cmd //c "$(cygpath -w "$(command -v kiro-cli.cmd)")" "${args[@]}"
+  else
+    command kiro-cli "${args[@]}"
+  fi
+}
+"#;
+
+/// Writes `GITBASH_RC` into the app's data folder once per run and returns its path with forward
+/// slashes (what bash expects). None if it can't be written: Git Bash then starts as a login shell
+/// without the `kiro-cli` hook.
+#[cfg(windows)]
+fn gitbash_rc() -> Option<String> {
+    static FILE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    FILE.get_or_init(|| {
+        let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("dev.jeronimohtv.keerow-terminal");
+        std::fs::create_dir_all(&dir).ok()?;
+        let file = dir.join("gitbash-rc");
+        std::fs::write(&file, GITBASH_RC).ok()?;
+        Some(file.to_string_lossy().replace('\\', "/"))
     })
     .clone()
 }
@@ -586,9 +613,14 @@ pub fn pty_spawn(
         }
         #[cfg(windows)]
         ShellKind::Bash => {
-            cmd.args(["--login", "-i"]);
             cmd.env("TERM", "xterm-256color");
-            token = shell_with_shim(&mut cmd)?;
+            if let Some(rc) = gitbash_rc() {
+                token = new_token()?;
+                cmd.args(["--rcfile", rc.as_str(), "-i"]);
+                cmd.env("KEEROW_TOKEN", &token);
+            } else {
+                cmd.args(["--login", "-i"]);
+            }
         }
         #[cfg(windows)]
         ShellKind::Cmd => token = shell_with_shim(&mut cmd)?,
@@ -738,18 +770,58 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn shims_are_the_scripts_their_shells_expect() {
-        use super::{SHIM_BASH, SHIM_CMD};
-        // cmd needs CRLF (shim_dir converts) and the bash script must never contain a CR.
-        assert!(!SHIM_BASH.contains('\r'));
-        assert!(SHIM_BASH.starts_with("#!/usr/bin/env bash\n"));
+    fn shim_is_the_script_its_shell_expects() {
+        use super::SHIM_CMD;
+        // cmd needs CRLF (shim_dir converts).
         assert!(SHIM_CMD.starts_with("@echo off"));
-        // Both open Kiro only with the shell's token, with the plain-path action the pane understands.
-        for shim in [SHIM_CMD, SHIM_BASH] {
-            assert!(shim.contains("open-kiro-path;"));
-            assert!(shim.contains("KEEROW_TOKEN"));
-            assert!(shim.contains("--classic"));
+        // It opens Kiro only with the shell's token, with the plain-path action the pane understands.
+        assert!(SHIM_CMD.contains("open-kiro-path;"));
+        assert!(SHIM_CMD.contains("KEEROW_TOKEN"));
+        assert!(SHIM_CMD.contains("--classic"));
+    }
+
+    /// Runs the real Git Bash, sourcing `GITBASH_RC` the way an interactive shell reads its `--rcfile`.
+    /// None if Git Bash isn't installed.
+    #[cfg(windows)]
+    fn git_bash_run(script: &str, token: &str, home: &std::path::Path) -> Option<String> {
+        let bash = super::git_bash()?;
+        let rc = home.join("gitbash-rc");
+        std::fs::write(&rc, super::GITBASH_RC).unwrap();
+        let rc = rc.to_string_lossy().replace('\\', "/");
+        let out = std::process::Command::new(bash)
+            .args(["--noprofile", "--norc", "-c", &format!(". '{rc}'; {script}")])
+            .env("HOME", home)
+            .env("KEEROW_TOKEN", token)
+            .output()
+            .unwrap();
+        Some(String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn git_bash_hook_prints_the_osc_and_hides_the_token() {
+        let home = std::env::temp_dir().join(format!("keerow-gitbash-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        // The user's own profile must still run, and must not see the token.
+        std::fs::write(home.join(".bash_profile"), "export KEEROW_TEST_PROFILE=loaded-${KEEROW_TOKEN:-none}\n").unwrap();
+        let Some(state) = git_bash_run("echo \"$KEEROW_TEST_PROFILE\"; env | grep -c KEEROW_TOKEN; true", "secret123", &home) else {
+            eprintln!("Git Bash isn't installed: skipping");
+            return;
+        };
+        let lines: Vec<&str> = state.lines().map(str::trim).collect();
+        assert_eq!(lines, ["loaded-none", "0"], "got {state:?}");
+        // `kiro-cli` and `kiro-cli chat` print the OSC with the token and a Windows folder, base64-encoded.
+        for call in ["kiro-cli", "kiro-cli chat"] {
+            let osc = git_bash_run(call, "secret123", &home).unwrap();
+            let b64 = osc
+                .strip_prefix("\x1b]7777;keerow;open-kiro;secret123;")
+                .and_then(|r| r.strip_suffix('\x07'))
+                .unwrap_or_else(|| panic!("got {osc:?}"));
+            let folder = git_bash_run(&format!("printf %s '{b64}' | base64 -d"), "", &home).unwrap();
+            assert_eq!(folder.chars().nth(1), Some(':'), "not a Windows path: {folder:?}");
         }
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[cfg(not(windows))]

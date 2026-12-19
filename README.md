@@ -111,11 +111,11 @@ In a Kiro pane:
 
 ## Install on Linux
 
-There aren't any published downloads yet, so build the packages yourself (see below). `npm run tauri build` makes two:
+There aren't any published downloads yet, so build the packages yourself (see below). `npm run tauri build` makes three:
 
-- **`.deb`** (about 2.4 MB), in `src-tauri/target/release/bundle/deb/`. Install it with `sudo apt install ./keerow-terminal_<version>_amd64.deb`. Remove it with `sudo apt remove keerow-terminal`.
-- **`.rpm`** (about 2.4 MB), in `src-tauri/target/release/bundle/rpm/`. Install it with `sudo dnf install ./keerow-terminal-<version>-1.x86_64.rpm`. It depends on `webkit2gtk4.1` and `gtk3`, the Fedora package names. **Untested:** it has been built and its contents checked, but not installed on Fedora or any other rpm-based distro. It is built on Ubuntu 24.04, so it needs glibc 2.39 or newer (Fedora 40 or later). On openSUSE the dependency names differ and it may not install.
-- **AppImage** (about 80 MB), in `src-tauri/target/release/bundle/appimage/`. Make it executable and run it. The first time it runs, it adds a menu entry and its icon under `~/.local/share`. If you move or delete the AppImage, the entry points at the old path until the next launch.
+- **`.deb`** (about 2.5 MB), in `src-tauri/target/release/bundle/deb/`. Install it with `sudo apt install ./keerow-terminal_<version>_amd64.deb`. Remove it with `sudo apt remove keerow-terminal`.
+- **`.rpm`** (about 2.5 MB), in `src-tauri/target/release/bundle/rpm/`. Install it with `sudo dnf install ./keerow-terminal-<version>-1.x86_64.rpm`. It depends on `webkit2gtk4.1` and `gtk3`, the Fedora package names. **Untested:** it has been built and its contents checked, but not installed on Fedora or any other rpm-based distro. It is built on Ubuntu 24.04, so it needs glibc 2.39 or newer (Fedora 40 or later). On openSUSE the dependency names differ and it may not install.
+- **AppImage** (about 84 MB), in `src-tauri/target/release/bundle/appimage/`. Make it executable and run it. The first time it runs, it adds a menu entry and its icon under `~/.local/share`. If you move or delete the AppImage, the entry points at the old path until the next launch.
 
 If you start the app from the menu, it has a bare `PATH`. When it can't find `kiro-cli`, it asks your login shell for its `PATH` once and uses that.
 
@@ -132,7 +132,7 @@ You'll need:
 ```powershell
 npm install
 npm run tauri dev     # run in dev mode
-npm run tauri build   # build an installer into src-tauri/target/release/bundle
+npm run tauri build   # build the NSIS installer (about 1.75 MB) into src-tauri/target/release/bundle/nsis
 ```
 
 ### Linux
@@ -164,11 +164,11 @@ There aren't any published installers yet, so building from source is the way to
 - The app only ever starts your shells and `kiro-cli acp`. The window can't ask it to run anything else.
 - Kiro's replies are fully escaped before they're shown, so a reply can't inject anything into the app.
 - No telemetry, accounts or tracking. The weather widget is the only thing that calls out: it looks up a rough location from your IP address ([geojs.io](https://www.geojs.io)) and the forecast from [Open-Meteo](https://open-meteo.com), every 30 minutes. Set `layout.info.weather` to `false` to switch it off. Your prompt history is stored only on this PC, in the app's own storage.
-- **Known limitation (Windows only):** typing `kiro-cli` in a Command Prompt or Git Bash tab opens a Kiro pane through a private message that carries a per-tab secret. In PowerShell tabs that secret is kept out of the environment. In Command Prompt and Git Bash tabs it stays in the tab's environment, so programs you start there can read it. It still stops text that a file, an ssh session or a build log prints from faking the request. A program you run in the tab could fake it, and the most that does is open a Kiro pane in a folder of its choosing. Fixing this is the top item under "Coming next".
+- **Known limitation (Windows only):** typing `kiro-cli` in a Command Prompt tab opens a Kiro pane through a private message that carries a per-tab secret. In PowerShell and Git Bash tabs that secret is kept out of the environment. Command Prompt has no way to hide a variable from the programs it starts, so there the secret stays in the tab's environment and programs you start there can read it. It still stops text that a file, an ssh session or a build log prints from faking the request. A program you run in the tab could fake it, and the most that does is open a Kiro pane in a folder of its choosing. Fixing this is the top item under "Coming next".
 
 ## Coming next
 
-- **Close the Command Prompt and Git Bash token gap** (see "Known limitation" under Safety): stop leaving the open-Kiro secret in those tabs' environment
+- **Close the Command Prompt token gap** (see "Known limitation" under Safety): stop leaving the open-Kiro secret in that tab's environment
 - A clickable session list you can always see (resuming and renaming already work through `/sessions`)
 - A full code-editor input (CodeMirror): multiple cursors, find and replace, and syntax highlighting for pasted code
 - Git status in the info panel (branch, changed files, ahead or behind), shown only when you're working in a code project
