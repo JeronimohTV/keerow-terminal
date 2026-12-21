@@ -8,6 +8,9 @@ import type { Theme } from "./theme";
 import { openLink } from "./links";
 import { readClipboard, writeClipboard } from "./clipboard";
 
+/** Report drawn output to the backend once this many bytes have built up (it pauses a shell at about 1 MB outstanding). */
+const ACK_BATCH = 128 * 1024;
+
 interface Spawned {
   id: number;
   shell: string;
@@ -203,7 +206,9 @@ export class ShellPane implements Pane {
     onData.onmessage = (chunk) => {
       if (!(chunk instanceof ArrayBuffer) && !Array.isArray(chunk)) return onExit(chunk.exit);
       if (this.disposed) return; // output already in flight when the pane closed
-      this.term.write(chunk instanceof ArrayBuffer ? new Uint8Array(chunk) : Uint8Array.from(chunk));
+      const bytes = chunk instanceof ArrayBuffer ? new Uint8Array(chunk) : Uint8Array.from(chunk);
+      // Tell the backend once xterm has taken the bytes in; it pauses the shell while too many are outstanding.
+      this.term.write(bytes, () => this.ackDrawn(bytes.length));
     };
     const size = { cols: this.term.cols, rows: this.term.rows };
     let spawned: Spawned;
@@ -227,12 +232,25 @@ export class ShellPane implements Pane {
     if (died) return; // already reported through onExit; the pane shows it as exited
     this.id = spawned.id;
     this.token = spawned.token;
+    this.ackDrawn(0); // bytes drawn before the id was known
     this.exited = false;
     // A resize while pty_spawn was in flight had no shell to reach (onResize skips a null id).
     if (this.term.cols !== size.cols || this.term.rows !== size.rows) {
       invoke("pty_resize", { id: this.id, cols: this.term.cols, rows: this.term.rows }).catch(() => {});
     }
     this.events.onStart?.(spawned.shell);
+  }
+
+  /** Output bytes xterm has taken in that the backend hasn't been told about yet. */
+  private unacked = 0;
+
+  /** Report drawn output to the backend in batches, so a flood costs a few calls a second, not one per chunk. */
+  private ackDrawn(bytes: number) {
+    this.unacked += bytes;
+    if (this.unacked < ACK_BATCH || this.id === null) return;
+    const n = this.unacked;
+    this.unacked = 0;
+    invoke("pty_ack", { id: this.id, bytes: n }).catch(() => {});
   }
 
   /** Keep the pane open after the shell exits; Enter starts a new one. */

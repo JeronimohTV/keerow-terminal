@@ -29,6 +29,7 @@ pub fn run() {
             pty::pty_reset,
             pty::pty_spawn,
             pty::pty_write,
+            pty::pty_ack,
             pty::pty_resize,
             pty::pty_kill,
             acp::acp_start,

@@ -7,7 +7,8 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, PtySize};
 use serde::Serialize;
@@ -17,9 +18,72 @@ use tauri::{AppHandle, Manager, State};
 /// One lock per part, so a write stuck on a shell that stopped reading can't block resizing or
 /// killing it (the killer is what unblocks the write), nor any other pane's commands.
 struct Session {
+    flow: Arc<Flow>,
     master: Mutex<Box<dyn MasterPty + Send>>,
     writer: Mutex<Box<dyn Write + Send>>,
     killer: Mutex<ShellKiller>,
+}
+
+/// How much output may sit unacknowledged in the web view before the reader stops reading the shell.
+const FLOW_HIGH: usize = 1024 * 1024;
+/// How long the reader waits for an acknowledgement before it stops holding the shell back, in case the
+/// page that should send them is gone or stuck.
+const FLOW_STALL: Duration = Duration::from_secs(10);
+
+/// Back-pressure between one shell and the web view. Without it, `yes` or `cat bigfile` makes output
+/// pile up in the web view faster than xterm can draw it. The reader counts the bytes it has sent,
+/// the web view reports the bytes it has drawn (`pty_ack`), and the reader pauses while too many are
+/// outstanding. A paused reader stops draining the console, so the shell itself blocks on its next write.
+struct Flow {
+    state: Mutex<FlowState>,
+    resumed: Condvar,
+}
+
+#[derive(Default)]
+struct FlowState {
+    unacked: usize,
+    /// The shell has exited: nothing more is held back, so its last output can be delivered at once.
+    released: bool,
+}
+
+impl Flow {
+    fn new() -> Self {
+        Flow { state: Mutex::new(FlowState::default()), resumed: Condvar::new() }
+    }
+
+    /// The reader sent `n` more bytes. Blocks while over `high` bytes are unacknowledged, until the
+    /// web view acknowledges some, the shell exits, or nothing is acknowledged for `stall`.
+    fn sent(&self, n: usize, high: usize, stall: Duration) {
+        let Ok(mut s) = self.state.lock() else { return };
+        s.unacked += n;
+        while s.unacked > high && !s.released {
+            match self.resumed.wait_timeout(s, stall) {
+                Ok((guard, res)) => {
+                    s = guard;
+                    if res.timed_out() {
+                        s.unacked = 0; // give up waiting: better a flooded page than a frozen shell
+                        break;
+                    }
+                }
+                Err(_) => return,
+            }
+        }
+    }
+
+    /// The web view has drawn `n` bytes.
+    fn ack(&self, n: usize) {
+        if let Ok(mut s) = self.state.lock() {
+            s.unacked = s.unacked.saturating_sub(n);
+            self.resumed.notify_all();
+        }
+    }
+
+    fn release(&self) {
+        if let Ok(mut s) = self.state.lock() {
+            s.released = true;
+            self.resumed.notify_all();
+        }
+    }
 }
 
 #[derive(Default)]
@@ -678,7 +742,9 @@ pub fn pty_spawn(
         fallback: child.clone_killer(),
     };
     let id = state.next_id.fetch_add(1, Ordering::Relaxed);
+    let flow = Arc::new(Flow::new());
     let session = Arc::new(Session {
+        flow: flow.clone(),
         master: Mutex::new(pair.master),
         writer: Mutex::new(writer),
         killer: Mutex::new(killer),
@@ -694,22 +760,36 @@ pub fn pty_spawn(
         }
     }
 
-    // Output: raw bytes straight to the frontend. xterm.js decodes UTF-8 across chunk boundaries.
-    // `drained` fires when the output pipe has ended, so the exit can wait for the last bytes.
+    // Output: raw bytes to the frontend. xterm.js decodes UTF-8 across chunk boundaries.
+    // One thread reads the console; another gathers what it read into batches (see `batch_output`)
+    // and sends them. `drained` fires when the last batch is sent, so the exit can wait for it.
     let (drained_tx, drained) = std::sync::mpsc::channel::<()>();
     let on_exit = on_data.clone();
+    // Bounded, so a paused sender (back-pressure) also stops the reader, and so the shell.
+    let (chunks_tx, chunks) = std::sync::mpsc::sync_channel::<Vec<u8>>(64);
     std::thread::spawn(move || {
         let mut buf = [0u8; 16 * 1024];
         loop {
             match reader.read(&mut buf) {
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
-                    if on_data.send(Response::new(buf[..n].to_vec())).is_err() {
+                    if chunks_tx.send(buf[..n].to_vec()).is_err() {
                         break;
                     }
                 }
             }
         }
+    });
+    let sender_flow = flow.clone();
+    std::thread::spawn(move || {
+        batch_output(&chunks, BATCH_WAIT, BATCH_MAX, |batch| {
+            let n = batch.len();
+            let ok = on_data.send(Response::new(batch)).is_ok();
+            if ok {
+                sender_flow.sent(n, FLOW_HIGH, FLOW_STALL);
+            }
+            ok
+        });
         let _ = drained_tx.send(());
     });
 
@@ -719,6 +799,7 @@ pub fn pty_spawn(
     // something else still holds the console open.
     std::thread::spawn(move || {
         let code = child.wait().map(|s| s.exit_code()).unwrap_or(1);
+        flow.release(); // let the reader deliver whatever the shell wrote last
         let removed = app.state::<Ptys>().sessions.lock().ok().and_then(|mut s| s.remove(&id));
         drop(removed);
         let _ = drained.recv_timeout(std::time::Duration::from_secs(2));
@@ -740,6 +821,49 @@ pub fn pty_write(state: State<'_, Ptys>, id: u32, data: String) -> Result<(), St
     let mut w = s.writer.lock().map_err(err)?;
     w.write_all(data.as_bytes()).map_err(err)?;
     w.flush().map_err(err)
+}
+
+/// How long the sender waits for more output before sending what it has. Short enough not to be felt
+/// when typing, long enough to gather a burst of output into one message.
+const BATCH_WAIT: Duration = Duration::from_millis(4);
+/// The most output sent in one message.
+const BATCH_MAX: usize = 64 * 1024;
+
+/// Gather output into fewer, bigger messages and hand each to `send` (which returns false to stop).
+///
+/// ConPTY hands over output about a line at a time. Sent one by one, a big `cat` becomes hundreds of
+/// thousands of messages, and Tauri delivers each message under 1 KB by running a small script in the
+/// web view. Those scripts pile up as garbage faster than the web view collects it: a 60 MB file took
+/// the page to over 800 MB. Batching makes a burst a few messages of up to `max` bytes, delivered the
+/// faster way. A lone chunk (an echoed key) goes out after at most `wait`.
+fn batch_output(chunks: &std::sync::mpsc::Receiver<Vec<u8>>, wait: Duration, max: usize, mut send: impl FnMut(Vec<u8>) -> bool) {
+    use std::sync::mpsc::RecvTimeoutError;
+    while let Ok(mut batch) = chunks.recv() {
+        let deadline = std::time::Instant::now() + wait;
+        let mut open = true;
+        while batch.len() < max {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            match chunks.recv_timeout(left) {
+                Ok(more) => batch.extend_from_slice(&more),
+                Err(RecvTimeoutError::Timeout) => break,
+                Err(RecvTimeoutError::Disconnected) => {
+                    open = false;
+                    break;
+                }
+            }
+        }
+        if !send(batch) || !open {
+            return;
+        }
+    }
+}
+
+/// The web view has drawn `bytes` of this shell's output; the reader may read that much more.
+#[tauri::command(async)]
+pub fn pty_ack(state: State<'_, Ptys>, id: u32, bytes: u32) {
+    if let Ok(s) = session(&state, id) {
+        s.flow.ack(bytes as usize);
+    }
 }
 
 #[tauri::command(async)]
@@ -767,6 +891,7 @@ pub fn pty_kill(state: State<'_, Ptys>, id: u32) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::encode_command;
+    use super::{batch_output, Arc, Duration, Flow};
 
     #[cfg(windows)]
     #[test]
@@ -937,6 +1062,71 @@ mod tests {
         // fish reads it back as the original path.
         let Some(out) = run_shell("fish", &["-c", &format!("printf %s {quoted}")], &[]) else { return };
         assert_eq!(out, "/a b/it's\\x");
+    }
+
+    #[test]
+    fn output_is_sent_in_batches_and_nothing_is_lost() {
+        // A burst of small chunks becomes a few big messages, in order, with nothing dropped.
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(1000);
+        let mut expected = Vec::new();
+        for i in 0..1000u32 {
+            let line = format!("line {i}\r\n").into_bytes();
+            expected.extend_from_slice(&line);
+            tx.send(line).unwrap();
+        }
+        drop(tx);
+        let mut sent: Vec<Vec<u8>> = Vec::new();
+        batch_output(&rx, Duration::from_millis(50), 4096, |b| {
+            sent.push(b);
+            true
+        });
+        assert!(sent.len() < 10, "1000 chunks went out as {} messages", sent.len());
+        assert_eq!(sent.concat(), expected);
+        // A lone chunk isn't held back for long.
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(4);
+        tx.send(b"k".to_vec()).unwrap();
+        let started = std::time::Instant::now();
+        let (got_tx, got) = std::sync::mpsc::channel();
+        let sender = std::thread::spawn(move || batch_output(&rx, Duration::from_millis(20), 4096, |b| got_tx.send((b, started.elapsed())).is_ok()));
+        let (b, after) = got.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(b, b"k");
+        assert!(after < Duration::from_millis(500), "a lone chunk waited {after:?}");
+        drop(tx);
+        sender.join().unwrap();
+    }
+
+    #[test]
+    fn flow_pauses_the_reader_until_the_web_view_acknowledges() {
+        let flow = Arc::new(Flow::new());
+        let (done_tx, done) = std::sync::mpsc::channel();
+        let reader = {
+            let flow = flow.clone();
+            std::thread::spawn(move || {
+                flow.sent(60, 100, Duration::from_secs(30)); // under the limit: returns at once
+                done_tx.send("first").unwrap();
+                flow.sent(60, 100, Duration::from_secs(30)); // 120 outstanding: has to wait
+                done_tx.send("second").unwrap();
+            })
+        };
+        assert_eq!(done.recv_timeout(Duration::from_secs(5)).unwrap(), "first");
+        assert!(done.recv_timeout(Duration::from_millis(300)).is_err(), "the reader must wait while over the limit");
+        flow.ack(30); // 90 outstanding: under the limit again
+        assert_eq!(done.recv_timeout(Duration::from_secs(5)).unwrap(), "second");
+        reader.join().unwrap();
+    }
+
+    #[test]
+    fn flow_lets_go_when_the_shell_exits_or_acks_stop() {
+        // Released (the shell exited): no waiting at all, so its last output is delivered.
+        let flow = Flow::new();
+        flow.release();
+        flow.sent(1_000_000, 100, Duration::from_secs(30));
+        // No acknowledgements for the stall time: stop holding the shell back, and start counting afresh.
+        let flow = Flow::new();
+        let started = std::time::Instant::now();
+        flow.sent(1_000, 100, Duration::from_millis(100));
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(flow.state.lock().unwrap().unacked, 0);
     }
 
     #[cfg(windows)]
