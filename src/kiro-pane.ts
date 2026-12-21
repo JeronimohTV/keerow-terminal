@@ -632,7 +632,7 @@ export class KiroPane {
       const go = await this.choose(`Kiro is working in ${root}. Show it in the folder panel?`, [
         { label: "Show it", detail: root, value: true },
         { label: "Not now", value: false },
-      ]);
+      ], true);
       if (go) await this.showFolder(root);
     } catch (e) {
       this.notice(e instanceof AcpError ? e.rpc.message : e instanceof Error ? e.message : String(e), "error");
@@ -659,7 +659,7 @@ export class KiroPane {
   private async openFile(path: string) {
     const how = await invoke<"opened" | "revealed">("open_file", { path });
     const name = path.split(/[\\/]/).pop() ?? path;
-    if (how === "revealed") this.notice(`${name} is a program or script, so it's shown in Explorer instead of being run.`);
+    if (how === "revealed") this.notice(`${name} isn't a type that opens from here (it could be a program), so it's shown in Explorer instead.`);
   }
 
   /** A folder Ctrl+clicked in the folder panel: it opens in File Explorer. The panel and the chat stay as they are. */
@@ -1234,6 +1234,7 @@ export class KiroPane {
     const rule = await this.choose(
       `${verb}: what?`,
       ruleChoices(consent).map((r) => ({ label: r.label, detail: r.detail, value: r.resource })),
+      true,
     );
     if (rule === null) return null;
     const durations = durationChoices(consent);
@@ -1242,6 +1243,7 @@ export class KiroPane {
       const picked = await this.choose(
         `${verb}: for how long?`,
         durations.map((d) => ({ label: d.label, detail: d.detail, value: d.scope })),
+        true,
       );
       if (picked === null) return null;
       scope = picked;
@@ -1249,12 +1251,14 @@ export class KiroPane {
     return { optionId, meta: consentAnswer(consent, scope, rule) };
   }
   /** Inline picker for slash commands. Esc dismisses it. */
-  private choose<T>(title: string, choices: Choice<T>[]): Promise<T | null> {
+  private choose<T>(title: string, choices: Choice<T>[], guarded = false): Promise<T | null> {
     return this.card(
       "choice",
       title,
       choices.map((c) => ({ label: c.label, detail: c.detail, value: c.value, current: c.current })),
       this.openChoices,
+      undefined,
+      guarded,
     );
   }
 
@@ -1268,6 +1272,7 @@ export class KiroPane {
     options: { label: string; detail?: string; value: T; tone?: string; current?: boolean }[],
     open: Set<() => void>,
     details?: HTMLElement,
+    guarded = kind === "perm",
   ): Promise<T | null> {
     const card = el("div", kind);
     card.append(el("div", `${kind}-title`, title));
@@ -1295,7 +1300,7 @@ export class KiroPane {
       // An approval card takes focus so its number keys work, but it only starts listening once
       // the user has stopped typing for a moment: keys before that were meant for the prompt, and
       // must never approve a tool. Every such key goes on to the prompt and restarts the wait.
-      let armedAt = kind === "perm" ? performance.now() + PERM_KEY_GRACE_MS : 0;
+      let armedAt = guarded ? performance.now() + PERM_KEY_GRACE_MS : 0;
       const armed = () => performance.now() >= armedAt;
       // The option the arrow keys have picked, which Enter takes. An approval card starts with none,
       // so Enter on its own never approves anything; a picker starts on its current option.
@@ -1304,15 +1309,15 @@ export class KiroPane {
       const select = (i: number) => {
         selected = i;
         buttons.forEach((b, j) => b.classList.toggle("selected", j === i));
-        if (kind === "choice") buttons[i]?.focus(); // an approval card keeps focus itself, for the typing pass-through
+        if (!guarded) buttons[i]?.focus(); // a guarded card keeps focus itself, for the typing pass-through
       };
       options.forEach((opt, i) => {
         const b = el("button", `card-btn ${opt.tone ?? ""}${opt.current ? " current" : ""}`);
         b.append(el("kbd", "", i < 9 ? String(i + 1) : " "), ` ${opt.label}`);
         if (opt.detail) b.append(el("span", "card-detail", opt.detail));
-        // detail === 0 means the click came from the keyboard (Enter/Space on a focused button).
-        b.addEventListener("click", (e) => {
-          if (e.detail === 0 && !armed()) return;
+        // Clicks wait for the grace period too: a card can appear under the pointer.
+        b.addEventListener("click", () => {
+          if (!armed()) return;
           done(opt.value, opt.label);
         });
         buttons.push(b);
@@ -1324,6 +1329,11 @@ export class KiroPane {
         if (answered) return;
         // Esc or Ctrl+C on an approval card stops the turn, as in the prompt box. They can't approve
         // anything, so they work even during the grace period.
+        if (kind === "choice" && e.key === "Escape") {
+          e.preventDefault();
+          done(null, "Cancelled");
+          return;
+        }
         const stop = e.key === "Escape" || (e.ctrlKey && !e.altKey && !e.metaKey && e.key.toLowerCase() === "c" && !window.getSelection()?.toString());
         if (kind === "perm" && stop) {
           e.preventDefault();
@@ -1337,7 +1347,7 @@ export class KiroPane {
         const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key];
         if (step && armed()) {
           e.preventDefault();
-          if (!e.repeat || kind === "choice") select(selected < 0 ? (step > 0 ? 0 : buttons.length - 1) : (selected + step + buttons.length) % buttons.length);
+          if (!e.repeat || !guarded) select(selected < 0 ? (step > 0 ? 0 : buttons.length - 1) : (selected + step + buttons.length) % buttons.length);
           return;
         }
         if (e.key === "Enter" && selected >= 0 && armed() && !e.repeat) {
@@ -1346,7 +1356,7 @@ export class KiroPane {
           return;
         }
         const opt = options[Number(e.key) - 1];
-        if (kind === "perm" && (!armed() || e.repeat || !opt)) {
+        if (guarded && (!armed() || e.repeat || !opt)) {
           // Still typing (or a held key): the text belongs in the prompt, and the card waits again.
           armedAt = performance.now() + PERM_KEY_GRACE_MS;
           if ([...e.key].length === 1 || e.key === "Backspace") {
@@ -1362,14 +1372,11 @@ export class KiroPane {
         if (opt && !e.repeat) {
           e.preventDefault();
           done(opt.value, opt.label);
-        } else if (e.key === "Escape" && kind === "choice") {
-          e.preventDefault();
-          done(null, "Cancelled");
         }
       });
       // A picker selects (and focuses) its current option so Enter keeps it. An approval card focuses
       // the card itself with nothing selected, so a stray Enter or Space can't approve anything.
-      if (kind === "perm") card.focus();
+      if (guarded) card.focus();
       else select(Math.max(0, options.findIndex((o) => o.current)));
     });
   }

@@ -4,34 +4,41 @@
 //! Links: only plain http(s) URLs are accepted, so text from Kiro or a shell can't launch files,
 //! `file://` paths or other protocol handlers.
 //!
-//! Files: a click opens the file the way a double-click in Explorer would, except programs and
-//! scripts (`.exe`, `.bat`, `.ps1`, shortcuts, …; on Linux also anything with an execute bit or a `#!`
-//! line, and `.sh`, `.py`, `.desktop` and the like). Kiro can write files into these folders, so one
-//! click must never run one: those are shown in the file manager instead (selected in Explorer on
-//! Windows; their folder is opened on Linux).
+//! Files: a click opens the file the way a double-click in Explorer would, but only for types on an
+//! allowlist (text and data, images, audio, video, PDF). Anything else, and on Linux anything with an
+//! execute bit or a `#!` line, is shown in the file manager instead (selected in Explorer on
+//! Windows; the folder is opened on Linux). Kiro can write files into these folders, so one click
+//! must never run one.
 
 use std::path::Path;
 
-/// File types Windows would run rather than open: programs, scripts, shortcuts and installers.
-const RUNNABLE: &[&str] = &[
-    "exe", "com", "bat", "cmd", "ps1", "psm1", "psd1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "msi", "msp", "mst",
-    "scr", "pif", "lnk", "url", "hta", "cpl", "reg", "appref-ms", "application", "jar", "msc", "gadget", "inf",
-    "scf", "settingcontent-ms", "appx", "msix", "appxbundle", "msixbundle", "chm",
-    // Linux: shell and script files, launchers, and self-running packages.
-    "sh", "bash", "zsh", "fish", "py", "pl", "rb", "php", "desktop", "appimage", "run", "bin", "command", "deb",
-    "rpm", "flatpakref", "flatpakrepo",
+/// File types that are safe to open with whatever app is registered: plain text and data, images,
+/// audio, video and PDF. Everything else (programs, scripts, shortcuts, installers, macro documents,
+/// disk images, config files that apps run, types nobody has listed yet) is shown in the file
+/// manager instead. An allowlist, because a blocklist always misses some type that runs code.
+const SAFE: &[&str] = &[
+    // Text and data
+    "txt", "md", "markdown", "log", "csv", "tsv", "json", "jsonc", "yaml", "yml", "toml", "rst",
+    // Images (not svg: a browser runs its scripts)
+    "png", "jpg", "jpeg", "gif", "bmp", "webp", "ico", "tif", "tiff", "avif", "heic",
+    // Audio
+    "wav", "mp3", "flac", "ogg", "opus", "m4a", "aac", "wma", "aif", "aiff", "mid", "midi",
+    // Video
+    "mp4", "mkv", "webm", "mov", "avi", "m4v", "wmv", "mpg", "mpeg",
+    // Documents
+    "pdf",
 ];
 
+/// Whether a click must only show the file in the file manager: its type isn't on the safe list,
+/// or (on Linux) it has an execute bit or a `#!` line.
 fn is_runnable(path: &Path) -> bool {
     let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-    if RUNNABLE.contains(&ext.as_str()) {
+    if !SAFE.contains(&ext.as_str()) {
         return true;
     }
     #[cfg(windows)]
     {
-        // Anything else this PC treats as a program (PATHEXT), e.g. .py when Python registered it.
-        let pathext = std::env::var("PATHEXT").unwrap_or_default().to_ascii_lowercase();
-        !ext.is_empty() && pathext.split(';').any(|p| p.trim_start_matches('.') == ext)
+        false
     }
     #[cfg(not(windows))]
     {
@@ -184,10 +191,15 @@ mod tests {
 
     #[test]
     fn programs_and_scripts_are_never_run() {
-        for f in ["a.exe", "b.BAT", "c.ps1", "d.lnk", "e.vbs", "f.msi", "g.cmd", "h.url", "i.reg", "j.hta"] {
+        for f in [
+            "a.exe", "b.BAT", "c.ps1", "d.lnk", "e.vbs", "f.msi", "g.cmd", "h.url", "i.reg", "j.hta", "k.rdp", "l.jnlp", "m.theme",
+            "n.diagcab", "o.xll", "p.iqy", "q.slk", "r.wsc", "s.sct", "t.pyw", "u.pyz", "v.library-ms", "w.search-ms", "x.vsto",
+            "y.cab", "z.iso", "a.vhd", "b.website", "c.docm", "d.xlsm", "e.pptm", "f.service", "g.svg", "h.html", "i.unknownext",
+            "README", "j.png.exe", "k.pdf.lnk",
+        ] {
             assert!(is_runnable(Path::new(f)), "{f}");
         }
-        for f in ["song.wav", "notes.md", "pic.png", "data.json", "README", "clip.mp4"] {
+        for f in ["song.wav", "notes.md", "pic.png", "data.json", "clip.mp4", "doc.pdf", "SHOUT.JPG", "t.csv"] {
             assert!(!is_runnable(Path::new(f)), "{f}");
         }
     }
@@ -209,7 +221,8 @@ mod tests {
         assert!(is_runnable(&make("setup.sh", "echo hi", 0o644)), "a script extension");
         assert!(is_runnable(&make("app.desktop", "[Desktop Entry]", 0o644)), "a launcher");
         assert!(!is_runnable(&make("notes.md", "# hello", 0o644)));
-        assert!(!is_runnable(&make("README", "plain text", 0o644)));
+        assert!(is_runnable(&make("README", "plain text", 0o644)), "no extension is not on the safe list");
+        assert!(is_runnable(&make("run.md", "#!/bin/sh", 0o644)), "a safe type with a #! line");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -17,7 +17,11 @@ function inline(text: string): string {
   const hold = (html: string) => `\u0000${held.push(html) - 1}\u0000`;
   let s = escape(text.replace(/\u0000/g, "")).replace(/`([^`]+)`/g, (_, c) => hold(`<code>${c}</code>`));
   // [label](href). The href may contain one level of balanced parentheses, e.g. Wikipedia links.
-  s = s.replace(/\[([^\]]+)\]\(((?:[^()\s]|\([^()\s]*\))+)\)/g, (_, label, href) => hold(link(href, label)));
+  s = s.replace(/\[([^\]]+)\]\(((?:[^()\s]|\([^()\s]*\))+)\)/g, (_, label, href) => {
+    // What the reader sees as the label, with code spans put back and tags and emphasis marks stripped.
+    const shown = label.replace(/\u0000(\d+)\u0000/g, (_m: string, i: string) => held[Number(i)]).replace(/<[^>]*>|[*_]/g, "");
+    return hold(link(href, label, shown));
+  });
   s = s.replace(/(^|[\s(]|&#39;|&quot;)(https?:\/\/(?:(?!&lt;|&gt;|&quot;)[^\s<\u0000])+)/g, (_, pre, url) => {
     const [body, tail] = trimUrl(url);
     return `${pre}${hold(link(body, body))}${tail}`;
@@ -48,9 +52,26 @@ function trimUrl(url: string): [string, string] {
   return [url.slice(0, end), url.slice(end)];
 }
 
-/** Web links become clickable; anything else (file paths, other schemes) stays plain styled text. */
-function link(href: string, label: string): string {
+/** The host of a URL or bare domain (without `www.`), or null when `s` is neither. */
+function hostOf(s: string): string | null {
+  const plain = s.replace(/&amp;/g, "&").trim();
+  if (!/^(https?:\/\/)?([a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?([/?#]\S*)?$/i.test(plain)) return null;
+  try {
+    return new URL(/^https?:/i.test(plain) ? plain : `https://${plain}`).hostname.toLowerCase().replace(/^www\./, "");
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Web links become clickable; anything else (file paths, other schemes) stays plain styled text.
+ * `shown` is the label as plain text. When it looks like a web address for a different host than
+ * the real link, the label is replaced by the real address, so a link can't pose as another site.
+ */
+function link(href: string, label: string, shown = label): string {
   if (!/^https?:\/\/\S/i.test(href)) return `<span class="md-link" title="${href}">${label}</span>`;
+  const labelHost = hostOf(shown);
+  if (labelHost && labelHost !== hostOf(href)) label = href;
   return `<a class="md-link" href="${href}" title="${href}">${label}</a>`;
 }
 
