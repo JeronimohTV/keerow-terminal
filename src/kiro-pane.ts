@@ -15,7 +15,7 @@ import { ActivityPanel, activityEntry } from "./kiro/activity";
 import { InfoPanel, SHOW_SESSION_LIST } from "./kiro/info-panel";
 import { READS_NEEDED, isInside, isWrite, outsidePaths, pathKey } from "./kiro/project-hint";
 import type { Theme } from "./theme";
-import { el } from "./dom";
+import { appendMarked, el, elMarked } from "./dom";
 import { writeClipboard } from "./clipboard";
 
 export type KiroActivity = "idle" | "busy" | "waiting";
@@ -1237,12 +1237,13 @@ export class KiroPane {
       true,
     );
     if (rule === null) return null;
+    if (rule === "") return { optionId }; // no rule to send: Kiro saves the exact match for this conversation
     const durations = durationChoices(consent);
     let scope = durations[0]?.scope ?? "session";
     if (durations.length > 1) {
       const picked = await this.choose(
         `${verb}: for how long?`,
-        durations.map((d) => ({ label: d.label, detail: d.detail, value: d.scope })),
+        durations.map((d, i) => ({ label: d.label, detail: d.detail, value: d.scope, current: i === 0 })), // the shortest is pre-selected
         true,
       );
       if (picked === null) return null;
@@ -1275,7 +1276,7 @@ export class KiroPane {
     guarded = kind === "perm",
   ): Promise<T | null> {
     const card = el("div", kind);
-    card.append(el("div", `${kind}-title`, title));
+    card.append(elMarked("div", `${kind}-title`, title));
     if (details) card.append(details);
     const list = el("div", `${kind}-options`);
     card.append(list);
@@ -1313,8 +1314,9 @@ export class KiroPane {
       };
       options.forEach((opt, i) => {
         const b = el("button", `card-btn ${opt.tone ?? ""}${opt.current ? " current" : ""}`);
-        b.append(el("kbd", "", i < 9 ? String(i + 1) : " "), ` ${opt.label}`);
-        if (opt.detail) b.append(el("span", "card-detail", opt.detail));
+        b.append(el("kbd", "", i < 9 ? String(i + 1) : " "), " ");
+        appendMarked(b, opt.label);
+        if (opt.detail) b.append(elMarked("span", "card-detail", opt.detail));
         // Clicks wait for the grace period too: a card can appear under the pointer.
         b.addEventListener("click", () => {
           if (!armed()) return;
@@ -1376,8 +1378,12 @@ export class KiroPane {
       });
       // A picker selects (and focuses) its current option so Enter keeps it. An approval card focuses
       // the card itself with nothing selected, so a stray Enter or Space can't approve anything.
-      if (guarded) card.focus();
-      else select(Math.max(0, options.findIndex((o) => o.current)));
+      if (guarded) {
+        card.focus();
+        // A guarded picker can pre-select its current option: Enter still waits for the grace period.
+        const start = options.findIndex((o) => o.current);
+        if (kind === "choice" && start >= 0) select(start);
+      } else select(Math.max(0, options.findIndex((o) => o.current)));
     });
   }
 

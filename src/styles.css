@@ -356,6 +356,7 @@ a.md-link:hover { text-decoration-color: currentColor; }
 .td-line.del { color: var(--c-error); background: color-mix(in srgb, var(--c-error) 8%, transparent); }
 .td-line.ctx { color: var(--c-text-muted); }
 .td-line.skip { color: var(--c-text-muted); font-style: italic; }
+.hidden-char { color: var(--c-background); background: var(--c-error); border-radius: 3px; padding: 0 3px; font-style: normal; white-space: nowrap; }
 .td-more summary { color: var(--c-text-muted); font-size: 12px; cursor: default; }
 .td-json { color: var(--c-text-muted); }
 .perm.answered .tool-details { opacity: 0.6; }

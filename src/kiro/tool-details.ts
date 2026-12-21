@@ -1,5 +1,5 @@
 import { lineDiff, splitLines, trimContext } from "./diff";
-import { el } from "../dom";
+import { appendMarked, el, elMarked } from "../dom";
 
 /**
  * What Kiro has told us about one tool call. Kiro's permission request only carries the id and
@@ -53,7 +53,7 @@ function diffBlock(oldText: string, newText: string): HTMLElement {
   const shown = lines.slice(0, MAX_PREVIEW_LINES * 3);
   for (const l of shown) {
     const row = el("span", `td-line ${l.op === "+" ? "add" : l.op === "-" ? "del" : l.op === "…" ? "skip" : "ctx"}`);
-    row.textContent = l.op === "…" ? `  ⋯ ${l.text}` : `${l.op} ${l.text}`;
+    appendMarked(row, l.op === "…" ? `  ⋯ ${l.text}` : `${l.op} ${l.text}`);
     pre.append(row);
   }
   if (lines.length > shown.length) pre.append(el("span", "td-line skip", `  ⋯ ${lines.length - shown.length} more lines`));
@@ -75,9 +75,9 @@ export function renderToolDetails(info: ToolInfo): HTMLElement {
     const cwd = str(input.cwd);
     if (cwd) {
       shown.add("cwd");
-      box.append(el("div", "td-path", `in ${cwd}`));
+      box.append(elMarked("div", "td-path", `in ${cwd}`));
     }
-    box.append(el("pre", "td-command", command));
+    box.append(elMarked("pre", "td-command", command));
   }
 
   const paths = new Set<string>();
@@ -88,7 +88,7 @@ export function renderToolDetails(info: ToolInfo): HTMLElement {
       shown.add(key);
     }
   }
-  for (const p of paths) box.append(el("div", "td-path", p));
+  for (const p of paths) box.append(elMarked("div", "td-path", p));
 
   // The change: Kiro's own diff if it sent one, otherwise from the tool's input.
   const diff = info.content?.find((c) => c?.type === "diff");
@@ -114,7 +114,7 @@ export function renderToolDetails(info: ToolInfo): HTMLElement {
     const more = document.createElement("details");
     more.className = "td-more";
     more.append(el("summary", "", `Other inputs (${rest.length})`));
-    const pre = el("pre", "td-json", JSON.stringify(Object.fromEntries(rest), null, 2));
+    const pre = elMarked("pre", "td-json", JSON.stringify(Object.fromEntries(rest), null, 2));
     more.append(pre);
     box.append(more);
   }
