@@ -509,6 +509,7 @@ export class Workspace {
     const i = this.tabs.indexOf(tab);
     if (i < 0) return;
     this.tabs.splice(i, 1);
+    this.updateTaskbar(); // the closed tab's panes may have been the ones that were busy or waiting
     tab.el.remove();
     tab.button.remove();
     if (this.tabs.length === 0) {

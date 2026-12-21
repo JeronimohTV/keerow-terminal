@@ -94,6 +94,31 @@ pub fn resolve_dir(base: Option<String>, path: String) -> Result<String, String>
     checked_dir(base.as_deref(), &path).map(|p| p.display().to_string())
 }
 
+/// `path` with `.` and `..` folded away, without touching the disk, and without a `\\?\` prefix.
+fn lexical_normal(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in dunce::simplified(path).components() {
+        match c {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+/// Whether two folder paths name the same folder: ignoring letter case on Windows, where
+/// `c:\users\me` and `C:\Users\Me` are one folder. Both should already be `lexical_normal`.
+fn same_folder(a: &Path, b: &Path) -> bool {
+    if cfg!(windows) {
+        a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+    } else {
+        a == b
+    }
+}
+
 const PROJECT_MARKERS: [&str; 6] = [".git", ".kiro", "package.json", "Cargo.toml", "pyproject.toml", "go.mod"];
 const MAX_CLIMB: usize = 12;
 
@@ -102,11 +127,15 @@ const MAX_CLIMB: usize = 12;
 /// stray `.git` there doesn't make everything one project. `None` when the path isn't absolute or
 /// sits on a network share (checking would contact the host, as in `checked_dir`).
 pub fn project_root(path: &str, home: Option<&Path>) -> Option<PathBuf> {
-    let p = Path::new(path.trim().trim_matches('"'));
-    if !p.is_absolute() || is_network_path(p) {
+    let raw = Path::new(path.trim().trim_matches('"'));
+    if !raw.is_absolute() || is_network_path(raw) {
         return None;
     }
-    let is_stop = |d: &Path| d.parent().is_none() || home.is_some_and(|h| h == d);
+    // Fold `.` and `..` first: the climb goes by parent, which would be wrong for `a/../b`.
+    let normal = lexical_normal(raw);
+    let p = normal.as_path();
+    let home = home.map(lexical_normal);
+    let is_stop = |d: &Path| d.parent().is_none() || home.as_deref().is_some_and(|h| same_folder(h, d));
     // The folder the file lives in (or the folder itself), as far as it exists.
     let mut start = if p.is_dir() { Some(p) } else { p.parent() };
     while let Some(d) = start {
@@ -294,6 +323,19 @@ mod tests {
         // The home folder itself is never a project, even with a marker in it.
         std::fs::create_dir_all(root.join(".git")).unwrap();
         assert_eq!(project_root(loose.to_str().unwrap(), Some(&root)), Some(root.join("loose")));
+        // The same folders written another way still count as the home folder: `..` segments, and on
+        // Windows a different letter case. Before, the climb passed home and stopped at its marker.
+        let dotted = root.join("proj").join("..").join("loose").join("a.txt");
+        assert_eq!(project_root(dotted.to_str().unwrap(), Some(&root)), Some(root.join("loose")));
+        #[cfg(windows)]
+        {
+            let shouting = loose.to_str().unwrap().to_uppercase();
+            let got = project_root(&shouting, Some(&root)).unwrap();
+            assert_eq!(got.to_str().unwrap().to_lowercase(), root.join("loose").to_str().unwrap().to_lowercase());
+            let quiet_home = PathBuf::from(root.to_str().unwrap().to_lowercase());
+            let got = project_root(loose.to_str().unwrap(), Some(&quiet_home)).unwrap();
+            assert_eq!(got.to_str().unwrap().to_lowercase(), root.join("loose").to_str().unwrap().to_lowercase());
+        }
         assert_eq!(project_root("relative\\x.txt", None), None);
         assert_eq!(project_root("\\\\server\\share\\x.txt", None), None);
         let _ = std::fs::remove_dir_all(&root);

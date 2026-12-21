@@ -102,6 +102,34 @@ export class KiroState {
     this.changed();
   }
 
+  /** A copy of what `reset()` clears, so a failed switch to another session can put it back. */
+  snapshot() {
+    return {
+      config: new Map(this.config),
+      presets: [...this.presets],
+      workspacePresets: [...this.workspacePresets],
+      contextPct: this.contextPct,
+      contextBreakdown: [...this.contextBreakdown],
+      changedFiles: new Map(this.changedFiles),
+      tools: [...this.tools],
+      mcpServers: [...this.mcpServers],
+      skills: [...this.skills],
+    };
+  }
+
+  restore(s: ReturnType<KiroState["snapshot"]>) {
+    this.config = s.config;
+    this.presets = s.presets;
+    this.workspacePresets = s.workspacePresets;
+    this.contextPct = s.contextPct;
+    this.contextBreakdown = s.contextBreakdown;
+    this.changedFiles = s.changedFiles;
+    this.tools = s.tools;
+    this.mcpServers = s.mcpServers;
+    this.skills = s.skills;
+    this.changed();
+  }
+
   /** Record a finished tool call's file change. A file created then edited stays "created". */
   addFileChange(c: { path: string; change: string; added: number; removed: number }, toolCallId: string) {
     const key = fileKey(c.path, this.cwd);
@@ -166,7 +194,9 @@ export class KiroState {
   }
 
   /** From session/new's `_meta.kiro.presetStores`: presets that apply in this workspace. */
-  setPresetStores(stores: any[]) {
+  setPresetStores(stores: any[] | undefined) {
+    // No `presetStores` in the reply means Kiro said nothing about presets, not that none apply.
+    if (!Array.isArray(stores)) return;
     const applied = new Set<string>();
     const workspace = new Set<string>();
     for (const s of stores ?? [])

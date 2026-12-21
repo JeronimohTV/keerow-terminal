@@ -732,6 +732,7 @@ export class KiroPane {
     this.endStreams();
     this.resetLog();
     this.responses = [];
+    const savedState = this.state.snapshot();
     this.state.reset();
     const previous = this.sessionId;
     this.retireSession();
@@ -749,6 +750,7 @@ export class KiroPane {
       // a session id that doesn't exist.
       this.endStreams();
       this.sessionId = previous;
+      this.state.restore(savedState); // the previous session is still live, so its model, policy and tools still apply
       if (previous) this.retired.delete(previous);
       this.notice(e instanceof AcpError ? e.rpc.message : String(e), "error");
       if (previous) this.notice("Your previous conversation is still active, but its messages were cleared from this view.");

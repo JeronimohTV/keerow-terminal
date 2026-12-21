@@ -949,8 +949,10 @@ mod tests {
         assert_eq!(status.code(), Some(1), "the process ended with the kill's exit code");
         // Ended but still held open (as the exit thread holds a shell): killing it again isn't an error.
         assert!(super::terminate_process(pid).is_ok(), "a process that already exited counts as killed");
-        drop(child); // closes the last handle, so the id no longer names a process
-        assert!(super::terminate_process(pid).is_err(), "a process that's gone is reported as an error");
+        // An id that can't belong to any process (Windows ids are small multiples of 4). A real id that was just
+        // freed can be handed to another test's process, which made this check fail now and then.
+        assert!(super::terminate_process(u32::MAX - 1).is_err(), "an id that names no process is reported as an error");
+        drop(child);
     }
 
     #[cfg(windows)]
