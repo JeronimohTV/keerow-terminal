@@ -1,0 +1,57 @@
+name: Bug report
+description: Something doesn't work as expected
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        keerow-terminal is an unofficial, fan-made project. It is not made by or affiliated with Amazon, AWS or the Kiro team.
+        For security problems, please don't open an issue. See SECURITY.md.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: "1. Open a Kiro tab\n2. ..."
+    validations:
+      required: true
+  - type: input
+    id: app-version
+    attributes:
+      label: keerow-terminal version
+      placeholder: "e.g. 1.0.0 (shown in the installer or package name)"
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      description: On Linux, include the distro and desktop (for example Ubuntu 24.04, GNOME, Wayland).
+    validations:
+      required: true
+  - type: dropdown
+    id: pane
+    attributes:
+      label: Where does it happen?
+      options:
+        - A Kiro pane
+        - A shell pane
+        - Both
+        - Not sure
+    validations:
+      required: true
+  - type: input
+    id: shell
+    attributes:
+      label: Shell (if it's a shell pane or a `kiro-cli` tab)
+      placeholder: "e.g. PowerShell 7, Command Prompt, Git Bash, bash, zsh, fish"
+  - type: input
+    id: kiro-version
+    attributes:
+      label: kiro-cli version
+      placeholder: "output of: kiro-cli --version"

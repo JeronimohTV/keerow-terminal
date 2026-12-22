@@ -1,0 +1,26 @@
+name: Idea or feature request
+description: Suggest something new
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        keerow-terminal is an unofficial, fan-made project. It is not made by or affiliated with Amazon, AWS or the Kiro team.
+        Pull requests aren't open yet, so please describe the idea here first. See CONTRIBUTING.md for what will be turned down.
+  - type: textarea
+    id: idea
+    attributes:
+      label: The idea
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem does it solve?
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system, if it's specific to one
+      placeholder: "e.g. Linux (Fedora, KDE)"
