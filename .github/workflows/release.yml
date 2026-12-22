@@ -1,0 +1,97 @@
+name: Release
+
+# Builds the Windows installer and the Linux packages when a version tag is pushed, and attaches
+# them to a DRAFT GitHub release. Nothing is published until you press "Publish release".
+#
+# Real release:  tag vX.Y.Z (must match the version in tauri.conf.json), e.g. v1.0.0
+# Test run:      tag with a dash, e.g. v0.0.0-test1 (marked as a pre-release, version check skipped)
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write # create the draft release and upload files to it
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows (NSIS)
+            os: windows-latest
+          - name: Linux (deb, rpm, AppImage)
+            os: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the tag matches the app version
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          case "$TAG" in
+            *-*) echo "Test tag $TAG: skipping the version check." ; exit 0 ;;
+          esac
+          for f in package.json src-tauri/tauri.conf.json; do
+            v=$(node -p "require('./$f').version")
+            if [ "v$v" != "$TAG" ]; then
+              echo "::error::$f has version $v but the tag is $TAG"
+              exit 1
+            fi
+          done
+          v=$(grep -m1 '^version' src-tauri/Cargo.toml | sed -E 's/.*"(.*)".*/\1/')
+          if [ "v$v" != "$TAG" ]; then
+            echo "::error::src-tauri/Cargo.toml has version $v but the tag is $TAG"
+            exit 1
+          fi
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential curl wget file libssl-dev libxdo-dev \
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev rpm
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - run: npm ci
+
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: keerow-terminal ${{ github.ref_name }}
+          releaseDraft: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          releaseBody: |
+            ## Install
+
+            **Windows:** download `keerow-terminal_..._x64-setup.exe` and run it. It installs for your user only and needs no admin rights.
+
+            > **The installer is not code-signed.** Windows SmartScreen may show "Windows protected your PC". Click **More info**, then **Run anyway**. Code signing costs money, and this is a free hobby project.
+
+            **Linux:**
+            - `.deb`: `sudo apt install ./keerow-terminal_<version>_amd64.deb`
+            - `.rpm`: `sudo dnf install ./keerow-terminal-<version>-1.x86_64.rpm` (built on Ubuntu 24.04, so it needs glibc 2.39 or newer; not tested on Fedora)
+            - AppImage: make it executable and run it
+
+            You also need [Kiro CLI](https://kiro.dev/cli/) installed and signed in.
+
+            keerow-terminal is an unofficial, fan-made project. It is not made by or affiliated with Amazon, AWS or the Kiro team.
