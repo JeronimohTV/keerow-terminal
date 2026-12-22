@@ -6,6 +6,8 @@
 
 <p align="center">A tidier, smarter terminal that makes <a href="https://kiro.dev/cli/">Kiro CLI</a> feel awesome and clean.</p>
 
+<p align="center"><a href="https://github.com/JeronimohTV/keerow-terminal/releases/latest"><strong>Download</strong></a> · <a href="#install-on-windows">Windows</a> · <a href="#install-on-linux">Linux</a> · <a href="https://github.com/JeronimohTV/keerow-terminal/issues/new/choose">Report a bug or idea</a></p>
+
 ```
                 • • • • • • •
           • • • • • • • • • • • • •
@@ -126,13 +128,19 @@ In a Kiro pane:
 - **Linux:** a recent distro with GTK 3 and WebKitGTK 4.1 (`libwebkit2gtk-4.1-0` and `libgtk-3-0` on Debian and Ubuntu). `xdg-utils` is used to open links, files and folders. It has been tried on Zorin OS 18 (Ubuntu 24.04 base) with GNOME, on both Wayland and X11. Other desktops and other distros haven't been tried yet.
 - [Kiro CLI](https://kiro.dev/cli/), installed and signed in with `kiro-cli login`. keerow-terminal never sees or stores your credentials. It runs your own `kiro-cli`, which handles sign-in itself.
 
+## Install on Windows
+
+Download `keerow-terminal_<version>_x64-setup.exe` from the [latest release](https://github.com/JeronimohTV/keerow-terminal/releases/latest) and run it. It installs for your user only and needs no admin rights.
+
+**The installer isn't code-signed.** Windows SmartScreen may show "Windows protected your PC". Click **More info**, then **Run anyway**. Code signing costs money, and this is a free hobby project.
+
 ## Install on Linux
 
-There aren't any published downloads yet, so build the packages yourself (see below). `npm run tauri build` makes three:
+Download the package for your system from the [latest release](https://github.com/JeronimohTV/keerow-terminal/releases/latest), or build it yourself (see below). `npm run tauri build` makes three:
 
 - **`.deb`** (about 2.5 MB), in `src-tauri/target/release/bundle/deb/`. Install it with `sudo apt install ./keerow-terminal_<version>_amd64.deb`. Remove it with `sudo apt remove keerow-terminal`.
 - **`.rpm`** (about 2.5 MB), in `src-tauri/target/release/bundle/rpm/`. Install it with `sudo dnf install ./keerow-terminal-<version>-1.x86_64.rpm`. It depends on `webkit2gtk4.1` and `gtk3`, the Fedora package names. **Untested:** it has been built and its contents checked, but not installed on Fedora or any other rpm-based distro. It is built on Ubuntu 24.04, so it needs glibc 2.39 or newer (Fedora 40 or later). On openSUSE the dependency names differ and it may not install.
-- **AppImage** (about 84 MB), in `src-tauri/target/release/bundle/appimage/`. Make it executable and run it. The first time it runs, it adds a menu entry and its icon under `~/.local/share`. If you move or delete the AppImage, the entry points at the old path until the next launch.
+- **AppImage** (about 77 MB, because it carries its own copy of the web view libraries), in `src-tauri/target/release/bundle/appimage/`. Make it executable and run it. The first time it runs, it adds a menu entry and its icon under `~/.local/share`. If you move or delete the AppImage, the entry points at the old path until the next launch.
 
 If you start the app from the menu, it has a bare `PATH`. When it can't find `kiro-cli`, it asks your login shell for its `PATH` once and uses that.
 
@@ -165,7 +173,7 @@ npm run tauri dev     # run in dev mode
 npm run tauri build   # build the .deb, .rpm and AppImage (about 3 minutes; downloads linuxdeploy from GitHub)
 ```
 
-There aren't any published installers yet, so building from source is the way to try it for now.
+Prebuilt installers are on the [Releases page](https://github.com/JeronimohTV/keerow-terminal/releases). Build from source if you want to change something.
 
 ## Customising
 
@@ -190,7 +198,7 @@ There aren't any published installers yet, so building from source is the way to
 - Git status in the info panel (branch, changed files, ahead or behind), shown only when you're working in a code project
 - A handover doc link in the prompt area: one click writes up where the session is (what was done, what's next, open questions) so you or another session can pick it up later
 - A settings screen, hot-reloading themes, and shareable theme packs
-- Published Windows and Linux installers, and testing the `.rpm` on Fedora
+- Testing the `.rpm` on Fedora
 
 ## Contributing
 
@@ -204,3 +212,7 @@ Bug reports and ideas are welcome as [issues](https://github.com/JeronimohTV/kee
 ## Licence
 
 [MIT](LICENSE). Do what you like with it.
+
+## Download
+
+**[Get the latest release](https://github.com/JeronimohTV/keerow-terminal/releases/latest)** for the Windows installer, `.deb`, `.rpm` or AppImage. [All releases](https://github.com/JeronimohTV/keerow-terminal/releases) · [Report a bug or idea](https://github.com/JeronimohTV/keerow-terminal/issues/new/choose)

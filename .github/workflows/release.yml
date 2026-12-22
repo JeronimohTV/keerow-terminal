@@ -81,6 +81,19 @@ jobs:
           releaseDraft: true
           prerelease: ${{ contains(github.ref_name, '-') }}
           releaseBody: |
+            ## What's new in 1.0.0
+
+            The first stable release of keerow-terminal, an unofficial terminal for Kiro CLI on Windows and Linux.
+
+            - **Kiro panes:** talks to Kiro CLI over the Agent Client Protocol and draws replies, tool calls and approvals itself. Streaming replies, an activity panel for reasoning and tool calls, an info panel with the working folder and changed files, and a session bar for model, effort and approval policy.
+            - **Approvals you can read:** each card shows the command or the change as a coloured diff. You answer with the mouse or the keyboard, and the app never answers for you.
+            - **A real terminal too:** tabs and splits with PowerShell, Command Prompt, Git Bash and WSL on Windows, and bash, zsh and fish on Linux. Type `kiro-cli` in a shell tab to turn it into a Kiro pane.
+            - **Windows and Linux:** an NSIS installer, plus `.deb`, `.rpm` and AppImage packages.
+            - **Hardened by review:** three rounds of code review. Choice cards ignore clicks for a short moment after they appear, hidden characters on approval cards show as red markers, files open only from an allowlist, and no "always allow" rules are offered for chained commands.
+            - **Lighter on memory:** shell output is batched, so a very large flood of text no longer fills the web view's memory.
+
+            **Known limitations:** in Command Prompt tabs the per-tab open-Kiro token stays in the tab's environment (see Safety in the README). The `.rpm` hasn't been installed on Fedora yet, and the Linux build is still waiting for review on more setups.
+
             ## Install
 
             **Windows:** download `keerow-terminal_..._x64-setup.exe` and run it. It installs for your user only and needs no admin rights.

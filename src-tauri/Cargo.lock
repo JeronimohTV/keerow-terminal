@@ -1725,7 +1725,7 @@ dependencies = [
 
 [[package]]
 name = "keerow-terminal"
-version = "0.12.2"
+version = "1.0.0"
 dependencies = [
  "clipboard-win",
  "dunce",
