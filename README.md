@@ -37,6 +37,22 @@
 > keerow-terminal is an unofficial, custom, tidy terminal made by a Kiro user for other Kiro users. It is **not** made by, affiliated with, endorsed by, or sponsored by Amazon, AWS or the Kiro team. It's free, and it will never be sold.
 > Kiro is a trademark of Amazon.com, Inc. or its affiliates. If anyone at AWS would like something changed or taken down, open an issue and it'll be sorted quickly.
 
+## Screenshots
+
+![keerow-terminal with a Kiro tab open next to PowerShell, Command Prompt and Git Bash tabs: the info panel on the left, the conversation in the middle, the activity panel on the right and the prompt along the bottom](docs/screenshots/keerow-terminal.png)
+
+**Approvals.** Kiro asks before it edits a file. The card shows the change as a coloured diff, with numbered options.
+
+![An approval card showing a coloured diff of a Python file, with the options Yes this time, Always allow in this folder and No](docs/screenshots/keerow-terminal-card.png)
+
+**Slash commands.** Type `/` for a menu of Kiro's commands, your agents and your prompts.
+
+![The slash command menu open above the prompt, listing /help, /model, /effort, /agent, /plan, /spec, /autopilot, /permissions, /cd and /clear](docs/screenshots/keerow-terminal-command-list.png)
+
+**Splits.** A Kiro pane and two shell panes in one window, split right and down.
+
+![A Kiro pane with a shell pane split to the right and another split below](docs/screenshots/keerow-terminal-splits.png)
+
 ## What it is
 
 A lightweight, standalone terminal for Windows and Linux, built with [Tauri](https://tauri.app). It opens straight into Kiro CLI, drawn in its own clean layout, and it's still a proper terminal for everything else.
@@ -87,7 +103,8 @@ Instead of wrapping Kiro's own terminal interface, keerow-terminal talks to Kiro
 | Split right / split down | Alt+Shift+= / Alt+Shift+- |
 | Move between panes | Alt+Arrow keys |
 | Copy | Ctrl+C with text selected, or Ctrl+Shift+C |
-| Paste | Ctrl+V, Ctrl+Shift+V, or right-click |
+| Paste | Ctrl+V or Ctrl+Shift+V |
+| Right-click | Copy the selection, or paste if nothing is selected |
 
 On Windows, Ctrl+Alt is also AltGr. On keyboard layouts where AltGr plus a digit types a character (German, Polish, Czech, French AZERTY and others), Ctrl+Alt+that digit types the character instead of switching tabs. Use Ctrl+Tab there.
 
@@ -100,7 +117,7 @@ In a Kiro pane:
 | Send | Enter |
 | New line | Shift+Enter |
 | Cancel the current turn | Esc, or Ctrl+C with nothing selected |
-| Pick an approval option | 1…9 |
+| Pick an approval option | The number key (1…9), or the arrow keys then Enter |
 | Drop to a shell | `/quit`, or Ctrl+D on an empty input |
 
 ## Requirements
@@ -174,6 +191,10 @@ There aren't any published installers yet, so building from source is the way to
 - A handover doc link in the prompt area: one click writes up where the session is (what was done, what's next, open questions) so you or another session can pick it up later
 - A settings screen, hot-reloading themes, and shareable theme packs
 - Published Windows and Linux installers, and testing the `.rpm` on Fedora
+
+## Contributing
+
+Bug reports and ideas are welcome as [issues](https://github.com/JeronimohTV/keerow-terminal/issues/new/choose). Pull requests aren't open yet. See [CONTRIBUTING.md](CONTRIBUTING.md) for what's welcome and what will be turned down, and [SECURITY.md](SECURITY.md) to report a vulnerability privately.
 
 ## Credits
 
